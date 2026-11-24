@@ -10,6 +10,8 @@ import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '.
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
+import { HandTracker } from '../tracking/handTracker';
+import { HandsIndicator } from '../ui/handsIndicator';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { History } from './history';
@@ -32,6 +34,8 @@ export class App {
   readonly history = new History<Shape>(shapesEqual);
   private readonly exportPanel: ExportPanel;
   readonly camera = new Camera();
+  readonly tracker = new HandTracker();
+  private readonly handsIndicator = new HandsIndicator();
   private readonly cameraUi: CameraUi;
   private readonly backdrop: VideoBackdrop;
   private wallEditing = false;
@@ -53,7 +57,12 @@ export class App {
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
-    this.camera.onChange(s => this.backdrop.setActive(s.state === 'live'));
+    this.camera.onChange(s => {
+      const live = s.state === 'live';
+      this.backdrop.setActive(live);
+      if (live) this.tracker.start(this.camera.video);
+      else this.tracker.stop();
+    });
     this.cameraUi = new CameraUi(this.camera);
     void this.cameraUi.autoStart();
     addEventListener('keydown', e => {
@@ -250,13 +259,16 @@ export class App {
     this.stage.renderer.setAnimationLoop(now => {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
-      this.update(dt);
+      this.update(dt, now);
       this.stage.render(dt, first);
       first = false;
     });
   }
 
-  private update(dt: number): void {
+  private update(dt: number, now: number): void {
+    this.tracker.tick(now);
+    this.handsIndicator.update(this.camera.state, this.tracker);
+
     this.spin = stepSpin(this.spin, dt);
     this.stage.setSpinAngle(this.spin.angle);
     this.spinOut.textContent = `${Math.round(rpmOf(this.spin))} rpm`;

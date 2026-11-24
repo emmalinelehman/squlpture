@@ -12,6 +12,10 @@
     <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
     <div class="status" id="status">
       <span id="toolLabel" aria-live="polite">Press</span><span id="hint" aria-live="polite"></span>
+      <div class="hands" id="hands" hidden>
+        <span class="hand" data-side="left">Left</span><span class="hand" data-side="right">Right</span>
+        <span id="handsMsg" aria-live="polite"></span>
+      </div>
       <div class="camchip" id="camChip" hidden>
         <span id="camMsg" aria-live="polite"></span>
         <button type="button" class="btn small" id="camStart" hidden></button>

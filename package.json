@@ -8,10 +8,13 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "predev": "node scripts/setup-mediapipe.mjs",
+    "prebuild": "node scripts/setup-mediapipe.mjs"
   },
   "type": "module",
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
     "three": "^0.187.0"
   },
   "devDependencies": {
