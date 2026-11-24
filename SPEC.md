@@ -212,7 +212,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: a first-time user can make a cup with hands only, without reading instructions outside the app
 
 ### Phase 4: Spin drawing
-- [ ] Draw tool, stroke capture, profile conversion, undo
+- [x] Draw tool, stroke capture, profile conversion, undo
 - **Done when**: sketching a vase silhouette gives a recognizable vase in one stroke
 
 ### Phase 5: Look and polish

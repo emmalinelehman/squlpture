@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GRAB_REACH_MM, HAND_RIM_MM, applyTool, toolForGesture } from '../src/app/tools';
+import { GRAB_REACH_MM, HAND_RIM_MM, applyTool, toolForDrag, toolForGesture } from '../src/app/tools';
 import { PRINTERS, presetShape, radiusAt, shapeLimits } from '../src/geometry';
 
 const printer = PRINTERS.filament; // roomy bed, so the size clamp stays out of the way
@@ -35,6 +35,23 @@ describe('hand gestures to tools (SPEC.md 4.3)', () => {
     expect(toolForGesture('pinch', { x: rim, y: cup.heightMm - HAND_RIM_MM + 1 }, cup)).toBe('height');
     expect(toolForGesture('pinch', { x: 0, y: cup.heightMm + 40 }, cup)).toBe('height');
     expect(toolForGesture('pinch', { x: rim + GRAB_REACH_MM + 5, y: cup.heightMm + 5 }, cup)).toBeNull();
+  });
+});
+
+describe('draw tool (SPEC.md 4.5)', () => {
+  it('with the draw tool on, a pinch anywhere starts a stroke; other gestures keep their effect', () => {
+    expect(toolForGesture('pinch', { x: wall + 80, y: cup.heightMm + 60 }, cup, 'draw')).toBe('draw');
+    expect(toolForGesture('point', { x: 10, y: mid }, cup, 'draw')).toBe('press');
+    expect(toolForGesture('fist', { x: 10, y: mid }, cup, 'draw')).toBeNull();
+  });
+
+  it('with the draw tool on, every mouse drag is a stroke', () => {
+    expect(toolForDrag('draw', { x: 10, y: cup.heightMm + 5 }, cup, { shift: false, alt: false })).toBe('draw');
+    expect(toolForDrag('draw', { x: 10, y: mid }, cup, { shift: true, alt: false })).toBe('draw');
+  });
+
+  it('drawing never eases the form itself', () => {
+    expect(applyTool(cup, 'draw', { x: 5, y: mid }, 1 / 60, 1, limits)).toBe(cup);
   });
 });
 

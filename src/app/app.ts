@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual, strokeToProfile,
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
@@ -56,6 +56,10 @@ export class App {
   handCursor: AxisPoint | null = null;
   /** what the shaping hand is doing; tool is null while its gesture has no effect (rest) */
   handAction: { gesture: Pose; tool: Tool | null } | null = null;
+  /** spin drawing (SPEC.md 4.5): the stroke in progress, on the axis plane in mm */
+  private stroke: AxisPoint[] | null = null;
+  /** a short message in the corner, and when it goes away (ms) */
+  private notice = { text: '', until: 0 };
   private readonly debug = new URLSearchParams(location.search).has('debug');
   private readonly cameraUi: CameraUi;
   private readonly backdrop: VideoBackdrop;
@@ -245,6 +249,7 @@ export class App {
       canvas.setPointerCapture(e.pointerId);
       const tool = toolForDrag(this.tool, p, this.shape, { shift: e.shiftKey, alt: e.altKey });
       this.drag = { tool, point: p, pointerId: e.pointerId };
+      if (tool === 'draw') this.stroke = [{ ...p }];
       this.hover = p;
       this.stage.framingLocked = true; // the camera stays fixed while shaping
       this.onGestureStart();
@@ -274,9 +279,10 @@ export class App {
   /** End the shaping hand's current action, committing its undo step. */
   private endHandAction(): void {
     if (!this.handAction) return;
-    const had = this.handAction.tool !== null;
+    const tool = this.handAction.tool;
     this.handAction = null;
-    if (had) this.onGestureEnd();
+    if (tool === 'draw') this.finishStroke();
+    if (tool) this.onGestureEnd();
   }
 
   /** Start, switch or end the shaping hand's action as its gesture changes (SPEC.md 4.3).
@@ -286,10 +292,29 @@ export class App {
     const gesture = hand && this.handCursor ? hand.gesture : null;
     if (this.handAction && this.handAction.gesture !== gesture) this.endHandAction();
     if (!this.handAction && gesture && this.handCursor) {
-      const tool = toolForGesture(gesture, this.handCursor, this.shape);
+      const tool = toolForGesture(gesture, this.handCursor, this.shape, this.tool);
       this.handAction = { gesture, tool };
+      if (tool === 'draw') this.stroke = [{ ...this.handCursor }];
       if (tool) this.onGestureStart();
     }
+  }
+
+  /** Show a short message in the corner for a few seconds. */
+  private flash(text: string, ms = 3000): void {
+    this.notice = { text, until: performance.now() + ms };
+  }
+
+  /** The stroke ended: it becomes the new profile (SPEC.md 4.5), then the user refines it as clay.
+   *  Runs before the gesture's undo step is committed, so one undo brings the old shape back. */
+  private finishStroke(): void {
+    const stroke = this.stroke;
+    this.stroke = null;
+    this.stage.setStroke(null);
+    if (!stroke) return;
+    const profile = strokeToProfile(stroke, { rows: this.shape.radii.length, currentHeightMm: this.shape.heightMm, limits: shapeLimits(this.shape, this.printer) });
+    if (!profile) { this.flash('Stroke too short. Draw the full side of the form.'); return; }
+    this.setShape(this.clamped({ ...this.shape, ...profile }));
+    this.selectTool('press');
   }
 
   /** End an in-progress drag or hand action (before undo, presets, etc.) so its snapshot is committed first. */
@@ -297,8 +322,10 @@ export class App {
     this.endHandAction();
     if (!this.drag) return;
     this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
+    const tool = this.drag.tool;
     this.drag = null;
     this.stage.framingLocked = false;
+    if (tool === 'draw') this.finishStroke();
     this.onGestureEnd();
   }
 
@@ -428,7 +455,13 @@ export class App {
     this.stage.framingLocked = !!this.drag || !!hand; // the camera stays fixed while shaping
     const acting = this.drag ?? (this.handAction?.tool && this.handCursor ? { tool: this.handAction.tool, point: this.handCursor } : null);
     let changed = false;
-    if (acting) {
+    if (acting?.tool === 'draw' && this.stroke) {
+      const last = this.stroke[this.stroke.length - 1];
+      if (!last || Math.hypot(acting.point.x - last.x, acting.point.y - last.y) > 0.5) {
+        this.stroke.push({ ...acting.point });
+        this.stage.setStroke(this.stroke);
+      }
+    } else if (acting) {
       const next = applyTool(this.shape, acting.tool, acting.point, dt, rate, shapeLimits(this.shape, this.printer));
       changed = next !== this.shape;
       if (changed) this.setShape(next);
@@ -451,7 +484,9 @@ export class App {
     }
     this.toolLabel.textContent = label;
     this.toolLabel.style.setProperty('--tool', '#' + color.toString(16).padStart(6, '0'));
-    this.hint.textContent = acting && rate === 0 ? 'Spin the wheel to shape'
+    this.hint.textContent = acting && acting.tool !== 'draw' && rate === 0 ? 'Spin the wheel to shape'
+      : now < this.notice.until ? this.notice.text
+      : this.tool === 'draw' && !acting ? (hand ? 'Pinch and draw one side of the form' : 'Drag to draw one side of the form')
       : this.debug && hand ? `pinch ${hand.features.pinchRatio.toFixed(2)} · ${GESTURE_LABEL[hand.gesture]}` : '';
     this.backdrop.update(innerWidth, innerHeight);
     this.exportPanel.update();

@@ -4,6 +4,9 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { shapeOutline, type PrinterProfile, type Shape } from '../geometry';
 import { buildDisplayGeometry } from './formGeometry';
 import { makeMaterial } from './materials';
@@ -31,6 +34,8 @@ export class Stage {
   private readonly cursor: THREE.Group;
   private readonly cursorMat: THREE.MeshBasicMaterial;
   private readonly glowMat: THREE.SpriteMaterial;
+  /** the stroke being drawn and its mirror image, which together show the silhouette */
+  private readonly strokeLines: Line2[];
   private readonly raycaster = new THREE.Raycaster();
   private readonly axisPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
@@ -78,8 +83,31 @@ export class Stage {
     this.cursor.visible = false;
     this.scene.add(this.cursor);
 
+    this.strokeLines = [0.95, 0.35].map(opacity => {
+      const mat = new LineMaterial({ color: 0xb49cff, linewidth: 3, transparent: true, opacity, depthTest: false });
+      const line = new Line2(new LineGeometry(), mat);
+      line.renderOrder = 9;
+      line.visible = false;
+      line.frustumCulled = false;
+      this.scene.add(line);
+      return line;
+    });
+
     this.resize();
     addEventListener('resize', () => this.resize());
+  }
+
+  /** The stroke being drawn on the axis plane (mm), shown with its mirror image. null hides it. */
+  setStroke(points: Vec2[] | null): void {
+    const show = !!points && points.length >= 2;
+    this.strokeLines.forEach((line, k) => {
+      line.visible = show;
+      if (!show) return;
+      const flat: number[] = [];
+      for (const p of points!) flat.push((k === 0 ? p.x : -p.x) * SCENE_SCALE, p.y * SCENE_SCALE, 0);
+      line.geometry.dispose();
+      line.geometry = new LineGeometry().setPositions(flat);
+    });
   }
 
   get canvas(): HTMLCanvasElement {
@@ -149,6 +177,7 @@ export class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    for (const line of this.strokeLines) line.material.resolution.set(w, h);
   }
 
   render(dt: number, immediateFrame = false): void {

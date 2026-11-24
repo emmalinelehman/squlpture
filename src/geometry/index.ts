@@ -7,3 +7,4 @@ export * from './presets';
 export * from './sculpt';
 export * from './export';
 export * from './checks';
+export * from './stroke';
