@@ -1,7 +1,8 @@
 // Shaping tools: turn a pointer position on the axis plane into a shape change.
 // No DOM, so the mouse now and the hand gestures later share it.
 
-import { clampShape, rowAt, type Shape, type ShapeLimits } from '../geometry';
+import { clampShape, radiusAt, rowAt, type Shape, type ShapeLimits } from '../geometry';
+import type { Pose } from '../gestures/pose';
 import { easeAmount, easeHeight, press, pull, sampleRows, smooth } from '../geometry/sculpt';
 
 export type Tool = 'press' | 'pull' | 'smooth' | 'height';
@@ -25,6 +26,31 @@ export function toolForDrag(selected: Tool, start: AxisPoint, shape: Shape, mods
   if (mods.alt) return 'smooth';
   if (start.y >= shape.heightMm - RIM_GRAB_MM) return 'height';
   return selected;
+}
+
+/** Hands are less exact than a mouse: a pinch this close below the rim (mm), or anywhere above it, moves the height. */
+export const HAND_RIM_MM = 6;
+/** A pinch grabs the wall when it starts inside the form or within this distance outside it, mm. */
+export const GRAB_REACH_MM = 20;
+
+/** Which tool a hand gesture uses (SPEC.md 4.3), decided where the gesture starts.
+ *  point = press, pinch = grab the wall (or the height, at the rim), open palm = smooth.
+ *  null = rest: a fist, no pose, or a pinch too far from the form to grab it. */
+export function toolForGesture(gesture: Pose, start: AxisPoint, shape: Shape): Tool | null {
+  switch (gesture) {
+    case 'point':
+      return 'press';
+    case 'open':
+      return 'smooth';
+    case 'pinch': {
+      const r = Math.abs(start.x);
+      if (start.y >= shape.heightMm - HAND_RIM_MM) return r <= shape.radii[shape.radii.length - 1] + GRAB_REACH_MM ? 'height' : null;
+      if (start.y < 0) return null;
+      return r <= radiusAt(shape, start.y) + GRAB_REACH_MM ? 'pull' : null;
+    }
+    default:
+      return null;
+  }
 }
 
 /** Apply one frame of a tool. spinRate is 0..1 from shapingRate(): nothing changes when stopped. */

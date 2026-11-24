@@ -19,7 +19,8 @@ import { HandsIndicator } from '../ui/handsIndicator';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { History } from './history';
-import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
+import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
+import type { Pose } from '../gestures/pose';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const HAND_CURSOR_COLOR = 0xeceef1;
@@ -49,6 +50,9 @@ export class App {
   private readonly palmMotion = new PalmMotion();
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
   handCursor: AxisPoint | null = null;
+  /** what the shaping hand is doing; tool is null while its gesture has no effect (rest) */
+  handAction: { gesture: Pose; tool: Tool | null } | null = null;
+  private readonly debug = new URLSearchParams(location.search).has('debug');
   private readonly cameraUi: CameraUi;
   private readonly backdrop: VideoBackdrop;
   private wallEditing = false;
@@ -123,7 +127,7 @@ export class App {
 
   /** Wall slider: one undo step per drag of the slider. */
   setWall(mm: number, done: boolean): void {
-    if (!this.wallEditing) { this.history.begin(this.shape); this.wallEditing = true; }
+    if (!this.wallEditing) { this.endHandAction(); this.history.begin(this.shape); this.wallEditing = true; }
     const wallMm = Math.max(this.printer.minWallMm, Math.round(mm * 10) / 10);
     if (wallMm !== this.shape.wallMm) this.setShape(this.clamped({ ...this.shape, wallMm }));
     if (done) { this.history.commit(this.shape); this.wallEditing = false; }
@@ -233,6 +237,7 @@ export class App {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
       if (!p) return;
       e.preventDefault();
+      this.endHandAction(); // the mouse takes over from the hand
       canvas.setPointerCapture(e.pointerId);
       const tool = toolForDrag(this.tool, p, this.shape, { shift: e.shiftKey, alt: e.altKey });
       this.drag = { tool, point: p, pointerId: e.pointerId };
@@ -262,8 +267,30 @@ export class App {
     this.history.commit(this.shape);
   }
 
-  /** End an in-progress drag (before undo, presets, etc.) so its snapshot is committed first. */
+  /** End the shaping hand's current action, committing its undo step. */
+  private endHandAction(): void {
+    if (!this.handAction) return;
+    const had = this.handAction.tool !== null;
+    this.handAction = null;
+    if (had) this.onGestureEnd();
+  }
+
+  /** Start, switch or end the shaping hand's action as its gesture changes (SPEC.md 4.3).
+   *  The undo snapshot is taken when a shaping gesture starts. */
+  private updateHandAction(): void {
+    const hand = this.drag ? null : this.shapingHand();
+    const gesture = hand && this.handCursor ? hand.gesture : null;
+    if (this.handAction && this.handAction.gesture !== gesture) this.endHandAction();
+    if (!this.handAction && gesture && this.handCursor) {
+      const tool = toolForGesture(gesture, this.handCursor, this.shape);
+      this.handAction = { gesture, tool };
+      if (tool) this.onGestureStart();
+    }
+  }
+
+  /** End an in-progress drag or hand action (before undo, presets, etc.) so its snapshot is committed first. */
   private endDrag(): void {
+    this.endHandAction();
     if (!this.drag) return;
     this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
     this.drag = null;
@@ -356,7 +383,9 @@ export class App {
     const hand = this.camera.state === 'live' ? this.shapingHand() : null;
     const v = this.camera.video;
     if (!hand || !v.videoWidth) { this.handCursor = null; return; }
-    const tip = hand.features.indexTip;
+    // the point that acts: the pinch itself, the palm for smoothing, else the index fingertip
+    const f = hand.features;
+    const tip = hand.gesture === 'pinch' ? f.pinchPoint : hand.gesture === 'open' ? f.palm : f.indexTip;
     const { u, v: vv } = rawToView(tip.x, tip.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
     const target = this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
     if (!target) { this.handCursor = null; return; }
@@ -388,19 +417,31 @@ export class App {
     this.spinOut.textContent = `${Math.round(rpmOf(this.spin))} rpm`;
 
     const rate = shapingRate(this.spin.velocity);
-    if (this.drag) {
-      const next = applyTool(this.shape, this.drag.tool, this.drag.point, dt, rate, shapeLimits(this.shape, this.printer));
+    this.updateHandCursor(dt);
+    this.updateHandAction();
+    const hand = this.drag ? null : this.shapingHand();
+    this.stage.framingLocked = !!this.drag || !!hand; // the camera stays fixed while shaping
+    const acting = this.drag ?? (this.handAction?.tool && this.handCursor ? { tool: this.handAction.tool, point: this.handCursor } : null);
+    if (acting) {
+      const next = applyTool(this.shape, acting.tool, acting.point, dt, rate, shapeLimits(this.shape, this.printer));
       if (next !== this.shape) this.setShape(next);
     }
-    this.updateHandCursor(dt);
+
+    // cursor and corner label: the hand's action or gesture while a hand is shaping, else the mouse tool
     const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
-    if (this.drag || !this.handCursor) this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
-    else this.stage.setCursor(this.handCursor, HAND_CURSOR_COLOR, false);
-    // the label in the corner: the hand's gesture while a hand is shaping, else the mouse tool
-    const hand = this.drag ? null : this.shapingHand();
-    this.toolLabel.textContent = hand ? GESTURE_LABEL[hand.gesture] : TOOLS[shown].label;
-    this.toolLabel.style.setProperty('--tool', '#' + (hand ? HAND_CURSOR_COLOR : TOOLS[shown].color).toString(16).padStart(6, '0'));
-    this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
+    let label = TOOLS[shown].label, color = TOOLS[shown].color;
+    if (hand && this.handCursor) {
+      const tool = this.handAction?.tool ?? null;
+      label = tool ? TOOLS[tool].label : hand.gesture === 'fist' ? GESTURE_LABEL.none : GESTURE_LABEL[hand.gesture];
+      color = tool ? TOOLS[tool].color : HAND_CURSOR_COLOR;
+      this.stage.setCursor(this.handCursor, color, !!tool);
+    } else {
+      this.stage.setCursor(this.drag?.point ?? this.hover, color, !!this.drag);
+    }
+    this.toolLabel.textContent = label;
+    this.toolLabel.style.setProperty('--tool', '#' + color.toString(16).padStart(6, '0'));
+    this.hint.textContent = acting && rate === 0 ? 'Spin the wheel to shape'
+      : this.debug && hand ? `pinch ${hand.features.pinchRatio.toFixed(2)} · ${GESTURE_LABEL[hand.gesture]}` : '';
     this.backdrop.update(innerWidth, innerHeight);
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;

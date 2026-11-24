@@ -207,7 +207,7 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Classifier with hysteresis and hold time; on-screen gesture label
 - [x] Hand roles and the swap setting
 - [x] Spin gesture with momentum, fist to brake
-- [ ] Press, pull, height, smooth, rest
+- [x] Press, pull, height, smooth, rest
 - [ ] Onboarding walkthrough
 - **Done when**: a first-time user can make a cup with hands only, without reading instructions outside the app
 
