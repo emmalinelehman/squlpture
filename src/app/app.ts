@@ -7,6 +7,7 @@ import {
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
+import { sideFor } from '../gestures/roles';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
@@ -42,6 +43,8 @@ export class App {
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
   readonly handControl = new HandControl();
+  /** false: left hand spins, right hand shapes (SPEC.md 4.2). true: the other way round. */
+  handsSwapped = false;
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
   handCursor: AxisPoint | null = null;
   private readonly cameraUi: CameraUi;
@@ -66,9 +69,11 @@ export class App {
     this.exportPanel = new ExportPanel(this);
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
+    this.bindSwap();
     this.camera.onChange(s => {
       const live = s.state === 'live';
       $('backdrop').hidden = !live;
+      $('swapHands').hidden = !live;
       this.backdrop.setActive(live);
       if (live) this.tracker.start(this.camera.video);
       else this.tracker.stop();
@@ -285,10 +290,31 @@ export class App {
     });
   }
 
-  /** The hand that shapes: the right hand, or the only one in view. */
+  /** Which hand spins and which shapes. Remembered per browser. */
+  setHandsSwapped(swapped: boolean): void {
+    this.handsSwapped = swapped;
+    const b = $<HTMLButtonElement>('swapHands');
+    const label = swapped ? 'Hands swapped: right spins, left shapes' : 'Swap hands (now: left spins, right shapes)';
+    b.setAttribute('aria-pressed', String(swapped));
+    b.setAttribute('aria-label', label);
+    b.title = `${label} (X)`;
+    try { localStorage.setItem('squlpture.swapHands', swapped ? '1' : '0'); } catch { /* not remembered */ }
+  }
+
+  private bindSwap(): void {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem('squlpture.swapHands'); } catch { /* ignore */ }
+    this.setHandsSwapped(saved === '1');
+    $('swapHands').addEventListener('click', () => this.setHandsSwapped(!this.handsSwapped));
+    addEventListener('keydown', e => {
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'x' || this.camera.state !== 'live') return;
+      this.setHandsSwapped(!this.handsSwapped);
+    });
+  }
+
+  /** The hand that shapes (the right hand unless swapped). */
   private shapingHand(): HandReading | null {
-    const { left, right } = this.handControl.readings;
-    return right ?? left ?? null;
+    return this.handControl.readings[sideFor('shape', this.handsSwapped)] ?? null;
   }
 
   /** Classify gestures once per tracking frame. */
@@ -327,7 +353,7 @@ export class App {
 
   private update(dt: number, now: number): void {
     this.tracker.tick(now);
-    this.handsIndicator.update(this.camera.state, this.tracker);
+    this.handsIndicator.update(this.camera.state, this.tracker, this.handsSwapped);
 
     this.spin = stepSpin(this.spin, dt);
     this.stage.setSpinAngle(this.spin.angle);

@@ -205,7 +205,7 @@ Each phase ends with something that runs. Commit after each task.
 
 ### Phase 3: Gestures
 - [x] Classifier with hysteresis and hold time; on-screen gesture label
-- [ ] Hand roles and the swap setting
+- [x] Hand roles and the swap setting
 - [ ] Spin gesture with momentum, fist to brake
 - [ ] Press, pull, height, smooth, rest
 - [ ] Onboarding walkthrough

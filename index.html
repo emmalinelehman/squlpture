@@ -13,7 +13,7 @@
     <div class="status" id="status">
       <span id="toolLabel" aria-live="polite">Press</span><span id="hint" aria-live="polite"></span>
       <div class="hands" id="hands" hidden>
-        <span class="hand" data-side="left">Left</span><span class="hand" data-side="right">Right</span>
+        <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
         <span id="handsMsg" aria-live="polite"></span>
       </div>
       <div class="camchip" id="camChip" hidden>
@@ -27,6 +27,7 @@
       <div class="seg" id="backdrop" aria-label="Camera backdrop" title="Soften a busy room (B)" hidden>
         <button type="button" data-k="off">Clear</button><button type="button" data-k="low">Soft</button><button type="button" data-k="high">Dim</button>
       </div>
+      <button type="button" class="btn icon" id="swapHands" aria-pressed="false" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12l-3-3M16 13H4l3 3" /></svg></button>
       <div class="seg" id="tools" aria-label="Tool"></div>
       <label class="spin" title="Spin speed (← →, space to stop)">
         <span>Spin</span>
