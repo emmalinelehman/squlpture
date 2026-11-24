@@ -10,7 +10,7 @@ import { makeMaterial } from './materials';
 
 export const SCENE_SCALE = 0.024; // scene units per mm
 
-const BACKDROP = 0x0d0e10;
+export const BACKDROP = 0x0d0e10;
 const FOV = 32;
 /** degrees the camera looks down at the form */
 const CAMERA_TILT_DEG = 9;

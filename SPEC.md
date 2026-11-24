@@ -197,7 +197,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: an STL made in the app opens in Lychee or Chitubox (resin) and in Bambu Studio or PrusaSlicer with no repair warnings, at the right size
 
 ### Phase 2: Camera and hand tracking
-- [ ] Mirrored webcam as scene background, permission and denied states
+- [x] Mirrored webcam as scene background, permission and denied states
 - [ ] HandLandmarker, landmark smoothing, hand-detected indicator
 - [ ] Fingertip cursor mapped onto the axis plane
 - [ ] Dim/blur control

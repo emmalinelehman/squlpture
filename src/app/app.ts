@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 // App state and the frame loop. Wires the pure modules (geometry, gestures) to the
 // renderer and the DOM.
 
@@ -6,7 +7,10 @@ import {
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
-import type { Stage } from '../render/stage';
+import { BACKDROP, type Stage } from '../render/stage';
+import { VideoBackdrop } from '../render/videoBackdrop';
+import { Camera } from '../tracking/camera';
+import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
@@ -27,6 +31,9 @@ export class App {
   private shapeDirty = true;
   readonly history = new History<Shape>(shapesEqual);
   private readonly exportPanel: ExportPanel;
+  readonly camera = new Camera();
+  private readonly cameraUi: CameraUi;
+  private readonly backdrop: VideoBackdrop;
   private wallEditing = false;
   private readonly undoBtn = $<HTMLButtonElement>('undo');
   private readonly redoBtn = $<HTMLButtonElement>('redo');
@@ -45,8 +52,15 @@ export class App {
     this.bindPointer();
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
+    this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
+    this.camera.onChange(s => this.backdrop.setActive(s.state === 'live'));
+    this.cameraUi = new CameraUi(this.camera);
+    void this.cameraUi.autoStart();
     addEventListener('keydown', e => {
-      if (!isTyping(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e') this.exportPanel.toggle();
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'e') this.exportPanel.toggle();
+      else if (k === 'c') document.getElementById('camToggle')!.click();
     });
   }
 
@@ -257,6 +271,7 @@ export class App {
     this.toolLabel.textContent = TOOLS[shown].label;
     this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
     this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
+    this.backdrop.update(innerWidth, innerHeight);
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;

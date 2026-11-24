@@ -48,14 +48,15 @@ select.btn option { background: #16181c; color: var(--ink); }
 .spin output { width: 54px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
 
 .status { position: fixed; left: 20px; top: 18px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; font-size: 14px; }
-.status #toolLabel { color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.status #toolLabel { color: var(--ink); display: flex; align-items: center; gap: 8px; align-self: flex-start; padding: 5px 10px; background: var(--dock); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 10px; }
 .status #toolLabel::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--tool, #8ab4ff); box-shadow: 0 0 8px var(--tool, #8ab4ff); }
-.status #hint { color: var(--dim); font-size: 13px; min-height: 18px; }
+.status #hint { color: var(--ink); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
+.status #hint:empty { display: none; }
 .seg button kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-left: 6px; }
 canvas.stage { cursor: none; }
 
-.seg button.icon { padding: 0 9px; display: grid; place-items: center; }
-.seg button.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.seg button.icon, .btn.icon { padding: 0 9px; display: grid; place-items: center; }
+.btn.icon svg, .seg button.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .seg button:disabled { opacity: 0.35; cursor: default; }
 .seg button:disabled:hover { color: var(--dim); }
 
@@ -100,3 +101,13 @@ canvas.stage { cursor: none; }
 .readouts div { display: flex; flex-direction: column; }
 .readouts dt { color: var(--dim); font-size: 12px; }
 .readouts dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.btn.icon[aria-pressed='true'] { background: var(--on); color: var(--ink); }
+.btn.small { height: 30px; line-height: 30px; padding: 0 10px; font-size: 13px; background: var(--on); color: var(--ink); border-radius: 8px; }
+.camchip {
+  pointer-events: auto; margin-top: 8px; max-width: 300px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  padding: 10px 12px; background: var(--dock); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--dline); border-radius: 12px; color: var(--ink);
+}
+.camchip[hidden], .camchip [hidden] { display: none; }
+.camchip .privacy { color: var(--dim); font-size: 12px; }

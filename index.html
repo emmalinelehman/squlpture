@@ -10,8 +10,16 @@
   </head>
   <body>
     <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
-    <div class="status" id="status" aria-live="polite"><span id="toolLabel">Press</span><span id="hint"></span></div>
+    <div class="status" id="status">
+      <span id="toolLabel" aria-live="polite">Press</span><span id="hint" aria-live="polite"></span>
+      <div class="camchip" id="camChip" hidden>
+        <span id="camMsg" aria-live="polite"></span>
+        <button type="button" class="btn small" id="camStart" hidden></button>
+        <span class="privacy">Your camera stays on your device.</span>
+      </div>
+    </div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
+      <button type="button" class="btn icon" id="camToggle" aria-pressed="false" aria-label="Turn camera on" title="Turn camera on (C)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h7.5a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5zM13 9l4.5-2.5v7L13 11" /></svg></button>
       <div class="seg" id="tools" aria-label="Tool"></div>
       <label class="spin" title="Spin speed (← →, space to stop)">
         <span>Spin</span>
