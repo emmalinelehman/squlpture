@@ -1,0 +1,57 @@
+// Shaping tools: turn a pointer position on the axis plane into a shape change.
+// No DOM, so the mouse now and the hand gestures later share it.
+
+import { clampShape, rowAt, type Shape, type ShapeLimits } from '../geometry';
+import { easeAmount, easeHeight, press, pull, sampleRows, smooth } from '../geometry/sculpt';
+
+export type Tool = 'press' | 'pull' | 'smooth' | 'height';
+
+export const TOOLS: Record<Tool, { label: string; key: string; color: number; rate: number }> = {
+  press: { label: 'Press', key: 'p', color: 0x8ab4ff, rate: 5 },
+  pull: { label: 'Pull', key: 'g', color: 0xffb15a, rate: 5 },
+  smooth: { label: 'Smooth', key: 's', color: 0x9be8c4, rate: 3 },
+  height: { label: 'Height', key: 'h', color: 0xff8ea4, rate: 2.5 },
+};
+
+/** A drag that starts this close below the rim (mm), or anywhere above it, adjusts the height. */
+export const RIM_GRAB_MM = 2;
+
+/** mm on the vertical plane through the spin axis: |x| is distance from the axis, y is height. */
+export type AxisPoint = { x: number; y: number };
+
+/** Which tool a mouse drag uses (SPEC.md 4.6): Shift = pull, Alt = smooth, starting at the rim = height. */
+export function toolForDrag(selected: Tool, start: AxisPoint, shape: Shape, mods: { shift: boolean; alt: boolean }): Tool {
+  if (mods.shift) return 'pull';
+  if (mods.alt) return 'smooth';
+  if (start.y >= shape.heightMm - RIM_GRAB_MM) return 'height';
+  return selected;
+}
+
+/** Apply one frame of a tool. spinRate is 0..1 from shapingRate(): nothing changes when stopped. */
+export function applyTool(shape: Shape, tool: Tool, p: AxisPoint, dt: number, spinRate: number, limits: ShapeLimits): Shape {
+  const amount = easeAmount(TOOLS[tool].rate, dt, spinRate);
+  if (amount <= 0) return shape;
+  const n = shape.radii.length;
+  const row = rowAt(shape, p.y);
+  const targetR = Math.abs(p.x);
+  let next: Shape;
+  switch (tool) {
+    case 'height':
+      next = { ...shape, heightMm: easeHeight(shape.heightMm, p.y, amount, limits.minH, limits.maxH) };
+      break;
+    case 'press':
+      // only where the fingertip is inside the outline, within the form's height
+      if (row < 0 || row > n - 1 || targetR >= sampleRows(shape.radii, row)) return shape;
+      next = { ...shape, radii: press(shape.radii, row, targetR, amount) };
+      break;
+    case 'pull':
+      if (row < 0 || row > n - 1) return shape;
+      next = { ...shape, radii: pull(shape.radii, row, targetR, amount) };
+      break;
+    case 'smooth':
+      if (row < -n * 0.05 || row > n * 1.05) return shape;
+      next = { ...shape, radii: smooth(shape.radii, row, amount) };
+      break;
+  }
+  return clampShape(next, limits);
+}

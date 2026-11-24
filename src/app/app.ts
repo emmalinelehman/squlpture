@@ -5,8 +5,9 @@ import {
   DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits,
   type PresetId, type PrinterProfile, type Shape,
 } from '../geometry';
-import { newSpin, rpmOf, setMotorRpm, stepSpin, type Spin } from '../gestures/spin';
+import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import type { Stage } from '../render/stage';
+import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -15,16 +16,26 @@ export class App {
   preset: PresetId = DEFAULT_PRESET;
   shape: Shape;
   spin: Spin = newSpin(20);
+  tool: Tool = 'press';
+
+  private drag: { tool: Tool; point: AxisPoint; pointerId: number } | null = null;
+  private hover: AxisPoint | null = null;
+  private mods = { shift: false, alt: false };
 
   private shapeDirty = true;
   private readonly spinInput = $<HTMLInputElement>('spin');
   private readonly spinOut = $<HTMLOutputElement>('spinOut');
   private readonly presetSelect = $<HTMLSelectElement>('preset');
+  private readonly toolsEl = $<HTMLDivElement>('tools');
+  private readonly toolLabel = $<HTMLSpanElement>('toolLabel');
+  private readonly hint = $<HTMLSpanElement>('hint');
 
   constructor(private readonly stage: Stage) {
     this.shape = this.makePreset(this.preset);
     this.bindSpin();
     this.bindPresets();
+    this.bindTools();
+    this.bindPointer();
   }
 
   private makePreset(id: PresetId): Shape {
@@ -70,6 +81,66 @@ export class App {
     this.presetSelect.addEventListener('change', () => this.loadPreset(this.presetSelect.value as PresetId));
   }
 
+  selectTool(t: Tool): void {
+    this.tool = t;
+    for (const b of this.toolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === t));
+  }
+
+  private bindTools(): void {
+    this.toolsEl.innerHTML = (Object.keys(TOOLS) as Tool[])
+      .map(t => `<button type="button" data-k="${t}" title="${TOOLS[t].label} (${TOOLS[t].key.toUpperCase()})">${TOOLS[t].label}<kbd>${TOOLS[t].key.toUpperCase()}</kbd></button>`)
+      .join('');
+    this.toolsEl.addEventListener('click', e => {
+      const b = (e.target as HTMLElement).closest('button');
+      if (b) this.selectTool(b.dataset.k as Tool);
+    });
+    this.selectTool(this.tool);
+    const trackMods = (e: KeyboardEvent | PointerEvent) => { this.mods = { shift: e.shiftKey, alt: e.altKey }; };
+    addEventListener('keydown', e => {
+      trackMods(e);
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey) return;
+      const t = (Object.keys(TOOLS) as Tool[]).find(k => TOOLS[k].key === e.key.toLowerCase());
+      if (t) this.selectTool(t);
+    });
+    addEventListener('keyup', trackMods);
+    addEventListener('pointermove', trackMods);
+  }
+
+  /** Mouse fallback (SPEC.md 4.6): drag = press, Shift+drag = pull, Alt+drag = smooth, drag at the rim = height. */
+  private bindPointer(): void {
+    const canvas = this.stage.canvas;
+    canvas.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || this.drag) return;
+      const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
+      if (!p) return;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      const tool = toolForDrag(this.tool, p, this.shape, { shift: e.shiftKey, alt: e.altKey });
+      this.drag = { tool, point: p, pointerId: e.pointerId };
+      this.hover = p;
+      this.stage.framingLocked = true; // the camera stays fixed while shaping
+      this.onGestureStart();
+    });
+    canvas.addEventListener('pointermove', e => {
+      const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
+      this.hover = p;
+      if (this.drag && p && e.pointerId === this.drag.pointerId) this.drag.point = p;
+    });
+    const end = (e: PointerEvent) => {
+      if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+      this.drag = null;
+      this.stage.framingLocked = false;
+      this.onGestureEnd();
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('pointerleave', () => { if (!this.drag) this.hover = null; });
+  }
+
+  /** Undo snapshots hook in here (taken when a shaping gesture starts, not every frame). */
+  protected onGestureStart(): void {}
+  protected onGestureEnd(): void {}
+
   start(): void {
     let last = performance.now();
     let first = true;
@@ -86,6 +157,17 @@ export class App {
     this.spin = stepSpin(this.spin, dt);
     this.stage.setSpinAngle(this.spin.angle);
     this.spinOut.textContent = `${Math.round(rpmOf(this.spin))} rpm`;
+
+    const rate = shapingRate(this.spin.velocity);
+    if (this.drag) {
+      const next = applyTool(this.shape, this.drag.tool, this.drag.point, dt, rate, shapeLimits(this.shape, this.printer));
+      if (next !== this.shape) this.setShape(next);
+    }
+    const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
+    this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
+    this.toolLabel.textContent = TOOLS[shown].label;
+    this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
+    this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
     if (this.shapeDirty) {
       this.stage.setShape(this.shape, this.printer);
       this.shapeDirty = false;

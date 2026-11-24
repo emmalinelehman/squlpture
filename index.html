@@ -10,7 +10,9 @@
   </head>
   <body>
     <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
+    <div class="status" id="status" aria-live="polite"><span id="toolLabel">Press</span><span id="hint"></span></div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
+      <div class="seg" id="tools" aria-label="Tool"></div>
       <label class="spin" title="Spin speed (← →, space to stop)">
         <span>Spin</span>
         <input id="spin" type="range" min="-90" max="90" step="5" value="20" aria-label="Spin speed in rpm" />

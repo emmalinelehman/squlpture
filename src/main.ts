@@ -8,4 +8,6 @@ try {
   document.getElementById('err')!.style.display = 'grid';
   throw e;
 }
-new App(stage).start();
+const app = new App(stage);
+app.start();
+if (import.meta.env.DEV) (window as unknown as { squl: App }).squl = app; // for debugging and screenshot scripts
