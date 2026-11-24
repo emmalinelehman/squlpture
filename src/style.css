@@ -51,7 +51,8 @@ select.btn option { background: #16181c; color: var(--ink); }
 .status #toolLabel { color: var(--ink); display: flex; align-items: center; gap: 8px; align-self: flex-start; padding: 5px 10px; background: var(--dock); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 10px; }
 .status #toolLabel::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--tool, #8ab4ff); box-shadow: 0 0 8px var(--tool, #8ab4ff); }
 .status #hint { color: var(--ink); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
-.status #hint:empty { display: none; }
+.status #hint:empty, .status #spinLabel:empty { display: none; }
+.status #spinLabel { color: var(--dim); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
 .seg button kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-left: 6px; }
 canvas.stage { cursor: none; }
 

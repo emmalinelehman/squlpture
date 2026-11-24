@@ -8,6 +8,7 @@ import {
 } from '../geometry';
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
 import { sideFor } from '../gestures/roles';
+import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
@@ -45,6 +46,7 @@ export class App {
   readonly handControl = new HandControl();
   /** false: left hand spins, right hand shapes (SPEC.md 4.2). true: the other way round. */
   handsSwapped = false;
+  private readonly palmMotion = new PalmMotion();
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
   handCursor: AxisPoint | null = null;
   private readonly cameraUi: CameraUi;
@@ -58,6 +60,7 @@ export class App {
   private readonly toolsEl = $<HTMLDivElement>('tools');
   private readonly toolLabel = $<HTMLSpanElement>('toolLabel');
   private readonly hint = $<HTMLSpanElement>('hint');
+  private readonly spinLabel = $<HTMLSpanElement>('spinLabel');
 
   constructor(private readonly stage: Stage) {
     this.shape = this.makePreset(this.preset);
@@ -317,11 +320,35 @@ export class App {
     return this.handControl.readings[sideFor('shape', this.handsSwapped)] ?? null;
   }
 
+  /** The hand that spins the wheel (the left hand unless swapped). */
+  private spinHand(): HandReading | null {
+    return this.handControl.readings[sideFor('spin', this.handsSwapped)] ?? null;
+  }
+
   /** Classify gestures once per tracking frame. */
   private updateGestures(): void {
     const v = this.camera.video;
-    if (this.camera.state !== 'live' || !v.videoWidth) { this.handControl.clear(); return; }
-    this.handControl.update(this.tracker.hands, this.tracker.seq, v.videoWidth / v.videoHeight, this.tracker.sampleMs);
+    if (this.camera.state !== 'live' || !v.videoWidth) { this.handControl.clear(); this.palmMotion.reset(); return; }
+    const fresh = this.handControl.update(this.tracker.hands, this.tracker.seq, v.videoWidth / v.videoHeight, this.tracker.sampleMs);
+    if (!fresh) return;
+    // sideways palm speed of the spin hand, measured on the mirrored view
+    const spin = this.spinHand();
+    if (spin?.gesture === 'open') {
+      const { u } = rawToView(spin.features.palm.x, spin.features.palm.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
+      this.palmMotion.update(u, this.tracker.sampleMs);
+    } else {
+      this.palmMotion.reset();
+    }
+  }
+
+  /** Spin gesture (SPEC.md 4.3): an open palm swipe pushes the wheel, a fist brakes it. */
+  private updateSpin(dt: number): void {
+    const hand = this.spinHand();
+    const braking = hand?.gesture === 'fist';
+    this.spin = stepSpin(swipeSpin(this.spin, this.palmMotion.vx, dt), dt, braking);
+    this.spinLabel.textContent = braking ? 'Brake' : Math.abs(this.palmMotion.vx) >= SWIPE_MIN ? 'Spin' : '';
+    // while the wheel coasts, the slider follows it
+    if (this.spin.motor === null && document.activeElement !== this.spinInput) this.spinInput.value = String(Math.round(rpmOf(this.spin)));
   }
 
   /** Index fingertip, mirrored like the display, cast onto the axis plane (SPEC.md 4.4). */
@@ -355,7 +382,8 @@ export class App {
     this.tracker.tick(now);
     this.handsIndicator.update(this.camera.state, this.tracker, this.handsSwapped);
 
-    this.spin = stepSpin(this.spin, dt);
+    this.updateGestures();
+    this.updateSpin(dt);
     this.stage.setSpinAngle(this.spin.angle);
     this.spinOut.textContent = `${Math.round(rpmOf(this.spin))} rpm`;
 
@@ -364,7 +392,6 @@ export class App {
       const next = applyTool(this.shape, this.drag.tool, this.drag.point, dt, rate, shapeLimits(this.shape, this.printer));
       if (next !== this.shape) this.setShape(next);
     }
-    this.updateGestures();
     this.updateHandCursor(dt);
     const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
     if (this.drag || !this.handCursor) this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
