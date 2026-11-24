@@ -183,8 +183,8 @@ Shown in a small export panel, each as pass or warning (warnings don't block):
 Each phase ends with something that runs. Commit after each task.
 
 ### Phase 0: Setup
-- [ ] Scaffold Vite + TypeScript + Three.js + Vitest in this repo
-- [ ] Port `reference/stl-export-reference.mjs` to `src/geometry/` in TypeScript, with the tests in 6.3
+- [x] Scaffold Vite + TypeScript + Three.js + Vitest in this repo
+- [x] Port `reference/stl-export-reference.mjs` to `src/geometry/` in TypeScript, with the tests in 6.3
 - [ ] Deploy an empty page to Vercel
 - **Done when**: tests pass and the deployed page loads
 
