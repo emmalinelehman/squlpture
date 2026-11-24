@@ -11,7 +11,12 @@
   <body>
     <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
-      <div class="seg" id="presets" aria-label="Starting shape"></div>
+      <label class="spin" title="Spin speed (← →, space to stop)">
+        <span>Spin</span>
+        <input id="spin" type="range" min="-90" max="90" step="5" value="20" aria-label="Spin speed in rpm" />
+        <output id="spinOut" for="spin">20 rpm</output>
+      </label>
+      <select id="preset" class="btn" aria-label="Starting shape"></select>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
