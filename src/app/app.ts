@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual, strokeToProfile,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, shapeLimits, shapesEqual, strokeToProfile,
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
@@ -24,6 +24,7 @@ import { LookPanel } from '../ui/lookPanel';
 import { MATERIALS, validLook, type Look } from '../render/materials';
 import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
+import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
 import type { Pose } from '../gestures/pose';
 
@@ -86,8 +87,17 @@ export class App {
   private readonly hint = $<HTMLSpanElement>('hint');
   private readonly spinLabel = $<HTMLSpanElement>('spinLabel');
 
+  private autosaveTimer = 0;
+
   constructor(private readonly stage: Stage) {
-    this.shape = this.makePreset(this.preset);
+    // pick up where the last session left off (SPEC.md 7), else the starting lump
+    const saved = readAutosave();
+    if (saved) {
+      this.printer = PRINTERS[saved.printer];
+      this.preset = saved.preset;
+      this.look = saved.look;
+    }
+    this.shape = saved?.shape ?? this.makePreset(this.preset);
     this.bindSpin();
     this.bindPresets();
     this.bindTools();
@@ -102,6 +112,7 @@ export class App {
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
     this.bindSwap();
+    this.bindProject();
     this.camera.onChange(s => {
       const live = s.state === 'live';
       $('backdrop').hidden = !live;
@@ -131,6 +142,66 @@ export class App {
     this.look = validLook(look);
     this.stage.setLook(this.look);
     try { localStorage.setItem('squlpture.look', JSON.stringify(this.look)); } catch { /* not remembered */ }
+    this.scheduleAutosave();
+  }
+
+  get project(): Project {
+    return { shape: this.shape, printer: this.printer.id, preset: this.preset, look: this.look };
+  }
+
+  /** The last session autosaves to localStorage shortly after each change (SPEC.md 7). */
+  private scheduleAutosave(): void {
+    clearTimeout(this.autosaveTimer);
+    this.autosaveTimer = window.setTimeout(() => {
+      try { localStorage.setItem(AUTOSAVE_KEY, serializeProject(this.project)); } catch { /* storage full or blocked: skip */ }
+    }, 500);
+  }
+
+  /** Save project: downloads a small .squlpture.json with the shape and settings. */
+  saveProject(): void {
+    const name = exportFileName(new Date(), PROJECT_EXT);
+    const url = URL.createObjectURL(new Blob([serializeProject(this.project)], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    $('projectStatus').textContent = `Saved ${name}`;
+  }
+
+  /** Open project: loads a .squlpture.json back. Undoable. Returns an error message, or '' on success. */
+  openProject(text: string): string {
+    const r = parseProject(text);
+    if (!r.ok) return r.error;
+    this.endDrag();
+    if (!shapesEqual(r.project.shape, this.shape)) this.history.record(this.shape);
+    this.printer = PRINTERS[r.project.printer];
+    this.preset = r.project.preset;
+    this.presetSelect.value = this.preset;
+    this.setLook(r.project.look);
+    this.lookPanel.sync();
+    this.setShape(r.project.shape);
+    return '';
+  }
+
+  private bindProject(): void {
+    const file = $<HTMLInputElement>('projectFile'), status = $('projectStatus');
+    $('saveProject').addEventListener('click', () => this.saveProject());
+    $('openProject').addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const f = file.files?.[0];
+      file.value = ''; // so the same file can be opened again
+      if (!f) return;
+      const error = f.size > 2_000_000 ? 'This file is not a squlpture project.' : this.openProject(await f.text());
+      status.textContent = error || `Opened ${f.name}`;
+      if (error) this.flash(error, 5000);
+    });
+    addEventListener('keydown', e => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 's') { e.preventDefault(); this.saveProject(); }
+      else if (k === 'o') { e.preventDefault(); file.click(); }
+    });
   }
 
   setShowOverhangs(on: boolean): void {
@@ -161,6 +232,7 @@ export class App {
     this.shape = shape;
     this.shapeDirty = true;
     this.exportPanel?.markDirty();
+    this.scheduleAutosave();
   }
 
   /** Switch printer: its default mode, wall and floor, then clamp to its build volume. Undoable. */
@@ -212,13 +284,13 @@ export class App {
   undo(): void {
     this.endDrag();
     const s = this.history.undo(this.shape);
-    if (s) this.setShape(s);
+    if (s) this.setShape(this.clamped(s)); // the printer may have changed since the snapshot
   }
 
   redo(): void {
     this.endDrag();
     const s = this.history.redo(this.shape);
-    if (s) this.setShape(s);
+    if (s) this.setShape(this.clamped(s));
   }
 
   private bindHistory(): void {
@@ -546,6 +618,18 @@ export class App {
       this.stage.setShape(this.shape, this.printer, this.showOverhangs ? this.printer.overhangDeg : null);
       this.shapeDirty = false;
     }
+  }
+}
+
+const AUTOSAVE_KEY = 'squlpture.autosave';
+
+function readAutosave(): Project | null {
+  try {
+    const text = localStorage.getItem(AUTOSAVE_KEY);
+    const r = text ? parseProject(text) : null;
+    return r?.ok ? r.project : null;
+  } catch {
+    return null;
   }
 }
 

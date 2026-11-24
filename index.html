@@ -67,6 +67,12 @@
       <dl class="readouts" id="readouts"></dl>
       <button type="button" class="btn primary wide" id="download">Download STL</button>
       <p class="note" id="downloadStatus" aria-live="polite"></p>
+      <div class="pair">
+        <button type="button" class="btn small" id="saveProject" title="Save project (⌘S / Ctrl+S)">Save project</button>
+        <button type="button" class="btn small" id="openProject" title="Open project (⌘O / Ctrl+O)">Open project</button>
+      </div>
+      <input type="file" id="projectFile" accept=".json,application/json" hidden />
+      <p class="note" id="projectStatus" aria-live="polite"></p>
     </aside>
     <aside class="panel" id="lookPanel" aria-labelledby="lookTitle" hidden>
       <header>

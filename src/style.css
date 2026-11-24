@@ -141,3 +141,5 @@ canvas.stage { cursor: none; }
 .panel .note[hidden] { display: none; }
 .link { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; }
 .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.panel .pair { display: flex; gap: 8px; }
+.panel .pair .btn { flex: 1; text-align: center; }

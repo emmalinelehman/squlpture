@@ -218,7 +218,7 @@ Each phase ends with something that runs. Commit after each task.
 ### Phase 5: Look and polish
 - [x] Material presets and tints from the material test; video refraction through translucent presets
 - [x] Overhang tint, performance fallback
-- [ ] Save/open project, autosave
+- [x] Save/open project, autosave
 - **Done when**: it looks finished at 1280 x 720 and on a 13-inch laptop screen
 
 ### Phase 6: Portfolio
