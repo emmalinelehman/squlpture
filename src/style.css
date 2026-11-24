@@ -143,3 +143,9 @@ canvas.stage { cursor: none; }
 .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 .panel .pair { display: flex; gap: 8px; }
 .panel .pair .btn { flex: 1; text-align: center; }
+/* Record mode (SPEC.md 7): all UI hidden. The small marker is page chrome, not part of the video. */
+body.recording .dock, body.recording .status, body.recording .panel { display: none; }
+.btn.icon svg .fill { fill: currentColor; stroke: none; }
+.rec { position: fixed; right: 16px; top: 14px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0.8; }
+.rec[hidden] { display: none; }
+.rec::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #ff5a5a; }

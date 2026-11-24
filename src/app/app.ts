@@ -24,6 +24,7 @@ import { LookPanel } from '../ui/lookPanel';
 import { MATERIALS, validLook, type Look } from '../render/materials';
 import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
+import { Recorder, formatElapsed } from './recorder';
 import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
 import type { Pose } from '../gestures/pose';
@@ -88,6 +89,7 @@ export class App {
   private readonly spinLabel = $<HTMLSpanElement>('spinLabel');
 
   private autosaveTimer = 0;
+  private readonly recorder = new Recorder();
 
   constructor(private readonly stage: Stage) {
     // pick up where the last session left off (SPEC.md 7), else the starting lump
@@ -113,6 +115,7 @@ export class App {
     this.bindBackdrop();
     this.bindSwap();
     this.bindProject();
+    this.bindRecord();
     this.camera.onChange(s => {
       const live = s.state === 'live';
       $('backdrop').hidden = !live;
@@ -182,6 +185,44 @@ export class App {
     this.lookPanel.sync();
     this.setShape(r.project.shape);
     return '';
+  }
+
+  get recording(): boolean {
+    return this.recorder.recording;
+  }
+
+  /** Record mode (SPEC.md 7): hide all UI and record camera + form as a video. */
+  async toggleRecording(): Promise<void> {
+    if (!this.recorder.recording) {
+      if (!this.recorder.start(this.stage.canvas)) { this.flash('This browser cannot record video.', 5000); return; }
+      this.exportPanel.toggle(false, false);
+      this.lookPanel.toggle(false, false);
+      document.body.classList.add('recording');
+      $('recDot').hidden = false;
+      return;
+    }
+    const video = await this.recorder.stop();
+    document.body.classList.remove('recording');
+    $('recDot').hidden = true;
+    if (!video) { this.flash('Nothing was recorded.'); return; }
+    const name = exportFileName(new Date(), video.ext);
+    const url = URL.createObjectURL(video.blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    this.flash(`Saved ${name}`, 5000);
+  }
+
+  private bindRecord(): void {
+    const btn = $<HTMLButtonElement>('recBtn');
+    btn.hidden = !Recorder.supported;
+    btn.addEventListener('click', () => void this.toggleRecording());
+    addEventListener('keydown', e => {
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'v' || (e.key === 'Escape' && this.recorder.recording)) void this.toggleRecording();
+    });
   }
 
   private bindProject(): void {
@@ -610,6 +651,7 @@ export class App {
       : now < this.notice.until ? this.notice.text
       : this.tool === 'draw' && !acting ? (hand ? 'Pinch and draw one side of the form' : 'Drag to draw one side of the form')
       : this.debug && hand ? `pinch ${hand.features.pinchRatio.toFixed(2)} · ${GESTURE_LABEL[hand.gesture]}` : '';
+    if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;

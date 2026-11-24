@@ -222,7 +222,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: it looks finished at 1280 x 720 and on a 13-inch laptop screen
 
 ### Phase 6: Portfolio
-- [ ] Record mode
+- [x] Record mode
 - [ ] README with a short demo GIF and a photo of a real print
 - [ ] Privacy line, accessibility pass (keyboard, focus, reduced motion)
 
