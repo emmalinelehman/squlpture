@@ -4,10 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>squlpture</title>
+    <meta name="description" content="Shape a 3D form with your hands, then export it for 3D printing." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="app"></div>
+    <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
+    <div class="dock" role="toolbar" aria-label="squlpture controls">
+      <div class="seg" id="presets" aria-label="Starting shape"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -189,7 +189,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: tests pass and the deployed page loads
 
 ### Phase 1: Clay wheel with the mouse, plus export
-- [ ] Shape model, presets, display mesh from the shape
+- [x] Shape model, presets, display mesh from the shape
 - [ ] Turntable spin (slider + arrow keys), shaping only while spinning
 - [ ] Mouse tools: press, pull, smooth, height
 - [ ] Undo/redo, reset

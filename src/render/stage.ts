@@ -1,0 +1,221 @@
+// Three.js scene: fixed camera, lights, turntable plate, the form, the cursor.
+// Geometry stays in mm; the form group is scaled to scene units so the material
+// numbers from reference/material-test.html carry over (a 100 mm form is 2.4 units).
+
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { shapeOutline, type PrinterProfile, type Shape } from '../geometry';
+import { buildDisplayGeometry } from './formGeometry';
+import { makeMaterial } from './materials';
+
+export const SCENE_SCALE = 0.024; // scene units per mm
+
+const BACKDROP = 0x0d0e10;
+const FOV = 32;
+/** degrees the camera looks down at the form */
+const CAMERA_TILT_DEG = 9;
+
+export type Vec2 = { x: number; y: number };
+
+export class Stage {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
+
+  private readonly spin = new THREE.Group(); // turns with the turntable
+  private readonly form = new THREE.Group(); // mm -> scene units
+  private formMesh: THREE.Mesh | null = null;
+  private readonly material = makeMaterial('resin', '#cfe2ff');
+  private readonly plate: THREE.Group;
+  private readonly shadow: THREE.Mesh;
+  private readonly cursor: THREE.Group;
+  private readonly cursorMat: THREE.MeshBasicMaterial;
+  private readonly glowMat: THREE.SpriteMaterial;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly axisPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+  // camera framing, eased toward the fit unless locked (camera is fixed while shaping)
+  private fit = { targetY: 1.2, distance: 7 };
+  private view = { targetY: 1.2, distance: 7 };
+  private plateRadius = 1;
+  private plateRadiusGoal = 1;
+  framingLocked = false;
+
+  constructor(container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.domElement.className = 'stage';
+    container.prepend(this.renderer.domElement);
+
+    this.scene.background = new THREE.Color(BACKDROP);
+    const pm = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    pm.dispose();
+
+    const key = new THREE.DirectionalLight(0xffffff, 1.3);
+    key.position.set(3, 5, 4);
+    const rim = new THREE.DirectionalLight(0xcfe0ff, 2.2); // soft rim light so the outline reads
+    rim.position.set(-3, 2.5, -5);
+    this.scene.add(key, rim);
+
+    this.plate = makePlate();
+    this.shadow = makeShadow();
+    this.spin.add(this.plate);
+    this.scene.add(this.shadow, this.spin);
+    this.form.scale.setScalar(SCENE_SCALE);
+    this.spin.add(this.form);
+
+    this.cursorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+    this.glowMat = new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, depthTest: false, transparent: true, blending: THREE.AdditiveBlending });
+    this.cursor = new THREE.Group();
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 16, 12), this.cursorMat);
+    const glow = new THREE.Sprite(this.glowMat);
+    glow.scale.setScalar(0.32);
+    dot.renderOrder = glow.renderOrder = 10;
+    this.cursor.add(glow, dot);
+    this.cursor.visible = false;
+    this.scene.add(this.cursor);
+
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  get canvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  /** Rebuild the display mesh. Call only when the shape changes. */
+  setShape(shape: Shape, printer: PrinterProfile): void {
+    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 128);
+    if (this.formMesh) {
+      this.formMesh.geometry.dispose();
+      this.formMesh.geometry = geo;
+    } else {
+      this.formMesh = new THREE.Mesh(geo, this.material);
+      this.form.add(this.formMesh);
+    }
+    const maxR = Math.max(...shape.radii);
+    this.plateRadiusGoal = Math.max(maxR * 1.18, 42) * SCENE_SCALE;
+    this.fitTo(shape.heightMm, maxR);
+  }
+
+  setSpinAngle(angle: number): void {
+    this.spin.rotation.y = angle;
+  }
+
+  /** Cursor on the axis plane, in mm. null hides it. */
+  setCursor(p: Vec2 | null, color = 0xffffff, active = false): void {
+    this.cursor.visible = !!p;
+    if (!p) return;
+    this.cursor.position.set(p.x * SCENE_SCALE, p.y * SCENE_SCALE, 0);
+    this.cursorMat.color.set(color);
+    this.glowMat.color.set(color);
+    this.glowMat.opacity = active ? 0.95 : 0.45;
+    this.cursorMat.opacity = active ? 1 : 0.7;
+  }
+
+  /** Ray from the camera through a screen point onto the vertical plane through the spin
+   *  axis that faces the camera (SPEC.md 4.4). Returns mm: |x| is the radius, y the height. */
+  pointerToAxisPlane(clientX: number, clientY: number): Vec2 | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.axisPlane, new THREE.Vector3());
+    return hit ? { x: hit.x / SCENE_SCALE, y: hit.y / SCENE_SCALE } : null;
+  }
+
+  /** Where a point on the axis plane (mm) lands on screen, in CSS pixels. */
+  axisPlaneToScreen(p: Vec2): Vec2 {
+    const v = new THREE.Vector3(p.x * SCENE_SCALE, p.y * SCENE_SCALE, 0).project(this.camera);
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+  }
+
+  /** Frame the form with room to grow. Takes effect gradually, and not while framingLocked. */
+  private fitTo(heightMm: number, maxRadiusMm: number): void {
+    const h = Math.max(heightMm, 110) * SCENE_SCALE;
+    const r = Math.max(maxRadiusMm, 45) * SCENE_SCALE;
+    const halfFov = THREE.MathUtils.degToRad(FOV / 2);
+    // the base sits 26% up from the bottom (clear of the dock), the frame height ends 90% up
+    const base = 0.26, top = 0.9;
+    const visible = Math.max(h / (top - base), (r * 3.6) / Math.max(this.camera.aspect, 0.4));
+    this.fit = { targetY: visible * (0.5 - base), distance: visible / 2 / Math.tan(halfFov) };
+  }
+
+  private resize(): void {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  render(dt: number, immediateFrame = false): void {
+    const k = immediateFrame ? 1 : 1 - Math.exp(-dt * 4);
+    if (!this.framingLocked || immediateFrame) {
+      this.view.targetY += (this.fit.targetY - this.view.targetY) * k;
+      this.view.distance += (this.fit.distance - this.view.distance) * k;
+    }
+    this.plateRadius += (this.plateRadiusGoal - this.plateRadius) * (immediateFrame ? 1 : 1 - Math.exp(-dt * 6));
+    this.plate.scale.set(this.plateRadius, 1, this.plateRadius);
+    this.shadow.scale.setScalar(this.plateRadius * 1.7);
+
+    const tilt = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
+    this.camera.position.set(0, this.view.targetY + Math.sin(tilt) * this.view.distance, Math.cos(tilt) * this.view.distance);
+    this.camera.lookAt(0, this.view.targetY, 0);
+    this.renderer.render(this.scene, this.camera);
+  }
+}
+
+/** Unit-radius turntable with tick marks, so the spin is visible on a round form. */
+function makePlate(): THREE.Group {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshPhysicalMaterial({ color: 0x1b1d21, roughness: 0.5, metalness: 0.3, clearcoat: 0.3 });
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.06, 128), mat);
+  disc.position.y = -0.031;
+  g.add(disc);
+  const tickMat = new THREE.MeshBasicMaterial({ color: 0x8b919b, transparent: true, opacity: 0.55 });
+  const tickGeo = new THREE.PlaneGeometry(0.012, 0.07);
+  tickGeo.rotateX(-Math.PI / 2);
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const t = new THREE.Mesh(tickGeo, tickMat);
+    t.position.set(Math.cos(a) * 0.93, 0.0005, Math.sin(a) * 0.93);
+    t.rotation.y = -a + Math.PI / 2;
+    if (i % 6 === 0) t.scale.set(2, 1, 1.4);
+    g.add(t);
+  }
+  return g;
+}
+
+function makeShadow(): THREE.Mesh {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, 'rgba(0,0,0,.55)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }),
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = -0.064;
+  return m;
+}
+
+function glowTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.25, 'rgba(255,255,255,.45)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
