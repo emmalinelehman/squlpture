@@ -6,9 +6,10 @@ Gesture-controlled 3D sculpting in the browser: shape a spinning form with your 
 
 ## Commands
 
-(Fill in after Phase 0 scaffolding.)
 - `npm run dev`: local dev server
-- `npm test`: Vitest
+- `npm test`: Vitest (geometry and export tests in `tests/`)
+- `npm run typecheck`: TypeScript check
+- `npm run build`: typecheck + production build to `dist/`
 - `node reference/stl-export-reference.mjs`: regenerates the test cups in `test-prints/` and checks them
 
 ## Rules
