@@ -2,11 +2,12 @@
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual,
   type PresetId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import type { Stage } from '../render/stage';
+import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -23,6 +24,9 @@ export class App {
   private mods = { shift: false, alt: false };
 
   private shapeDirty = true;
+  readonly history = new History<Shape>(shapesEqual);
+  private readonly undoBtn = $<HTMLButtonElement>('undo');
+  private readonly redoBtn = $<HTMLButtonElement>('redo');
   private readonly spinInput = $<HTMLInputElement>('spin');
   private readonly spinOut = $<HTMLOutputElement>('spinOut');
   private readonly presetSelect = $<HTMLSelectElement>('preset');
@@ -36,6 +40,7 @@ export class App {
     this.bindPresets();
     this.bindTools();
     this.bindPointer();
+    this.bindHistory();
   }
 
   private makePreset(id: PresetId): Shape {
@@ -49,10 +54,45 @@ export class App {
     this.shapeDirty = true;
   }
 
+  /** Load a starting shape. Undoable. */
   loadPreset(id: PresetId): void {
+    this.endDrag();
+    const next = this.makePreset(id);
+    if (!shapesEqual(next, this.shape)) this.history.record(this.shape);
     this.preset = id;
     this.presetSelect.value = id;
-    this.setShape(this.makePreset(id));
+    this.setShape(next);
+  }
+
+  /** Back to the current starting shape. Undoable. */
+  reset(): void {
+    this.loadPreset(this.preset);
+  }
+
+  undo(): void {
+    this.endDrag();
+    const s = this.history.undo(this.shape);
+    if (s) this.setShape(s);
+  }
+
+  redo(): void {
+    this.endDrag();
+    const s = this.history.redo(this.shape);
+    if (s) this.setShape(s);
+  }
+
+  private bindHistory(): void {
+    this.undoBtn.addEventListener('click', () => this.undo());
+    this.redoBtn.addEventListener('click', () => this.redo());
+    $('reset').addEventListener('click', () => this.reset());
+    addEventListener('keydown', e => {
+      if (isTyping(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); }
+      else if (mod && k === 'y') { e.preventDefault(); this.redo(); }
+      else if (!mod && !e.altKey && k === 'r') this.reset();
+    });
   }
 
   setSpinRpm(rpm: number): void {
@@ -127,19 +167,30 @@ export class App {
       if (this.drag && p && e.pointerId === this.drag.pointerId) this.drag.point = p;
     });
     const end = (e: PointerEvent) => {
-      if (!this.drag || e.pointerId !== this.drag.pointerId) return;
-      this.drag = null;
-      this.stage.framingLocked = false;
-      this.onGestureEnd();
+      if (this.drag && e.pointerId === this.drag.pointerId) this.endDrag();
     };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('pointerleave', () => { if (!this.drag) this.hover = null; });
   }
 
-  /** Undo snapshots hook in here (taken when a shaping gesture starts, not every frame). */
-  protected onGestureStart(): void {}
-  protected onGestureEnd(): void {}
+  /** Undo snapshot is taken when a shaping gesture starts, not every frame. */
+  private onGestureStart(): void {
+    this.history.begin(this.shape);
+  }
+
+  private onGestureEnd(): void {
+    this.history.commit(this.shape);
+  }
+
+  /** End an in-progress drag (before undo, presets, etc.) so its snapshot is committed first. */
+  private endDrag(): void {
+    if (!this.drag) return;
+    this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
+    this.drag = null;
+    this.stage.framingLocked = false;
+    this.onGestureEnd();
+  }
 
   start(): void {
     let last = performance.now();
@@ -168,6 +219,8 @@ export class App {
     this.toolLabel.textContent = TOOLS[shown].label;
     this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
     this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
+    this.undoBtn.disabled = !this.history.canUndo;
+    this.redoBtn.disabled = !this.history.canRedo;
     if (this.shapeDirty) {
       this.stage.setShape(this.shape, this.printer);
       this.shapeDirty = false;

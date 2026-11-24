@@ -192,7 +192,7 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Shape model, presets, display mesh from the shape
 - [x] Turntable spin (slider + arrow keys), shaping only while spinning
 - [x] Mouse tools: press, pull, smooth, height
-- [ ] Undo/redo, reset
+- [x] Undo/redo, reset
 - [ ] Printer profiles, export panel with checks and readouts, STL download
 - **Done when**: an STL made in the app opens in Lychee or Chitubox (resin) and in Bambu Studio or PrusaSlicer with no repair warnings, at the right size
 

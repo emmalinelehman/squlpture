@@ -53,3 +53,8 @@ select.btn option { background: #16181c; color: var(--ink); }
 .status #hint { color: var(--dim); font-size: 13px; min-height: 18px; }
 .seg button kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-left: 6px; }
 canvas.stage { cursor: none; }
+
+.seg button.icon { padding: 0 9px; display: grid; place-items: center; }
+.seg button.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.seg button:disabled { opacity: 0.35; cursor: default; }
+.seg button:disabled:hover { color: var(--dim); }
