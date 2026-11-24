@@ -50,6 +50,10 @@ export class HandTracker {
   lastDetectMs = 0;
   /** detections per second, smoothed */
   rateHz = 0;
+  /** counts tracking frames: changes whenever `hands` is refreshed */
+  seq = 0;
+  /** time of the latest tracking frame, ms (performance.now clock) */
+  sampleMs = 0;
 
   private lm: HandLandmarker | null = null;
   private loading: Promise<void> | null = null;
@@ -84,6 +88,7 @@ export class HandTracker {
     this.rvfc = 0;
     this.video = null;
     this.hands = [];
+    this.seq++;
   }
 
   /** Fallback for browsers without requestVideoFrameCallback: call once per rendered frame. */
@@ -178,6 +183,8 @@ export class HandTracker {
       wristX: res.landmarks[i][0].x,
     }));
     const t = nowMs / 1000;
+    this.seq++;
+    this.sampleMs = nowMs;
     this.hands = assignSides(dets).map((side, i) => {
       if (nowMs - this.lastSeen[side] > FORGET_MS) this.smoothers[side].reset();
       this.lastSeen[side] = nowMs;

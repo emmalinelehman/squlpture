@@ -6,11 +6,12 @@ import {
   DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual,
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
+import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
-import { HandTracker, LM, type TrackedHand } from '../tracking/handTracker';
+import { HandTracker } from '../tracking/handTracker';
 import { coverFit, rawToView } from '../tracking/videoFit';
 import { HandsIndicator } from '../ui/handsIndicator';
 import { CameraUi } from '../ui/cameraUi';
@@ -40,6 +41,7 @@ export class App {
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
+  readonly handControl = new HandControl();
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
   handCursor: AxisPoint | null = null;
   private readonly cameraUi: CameraUi;
@@ -283,10 +285,17 @@ export class App {
     });
   }
 
-  /** The hand that shapes. Phase 3 adds roles and the swap setting; until then the right hand, or the only one. */
-  private shapingHand(): TrackedHand | null {
-    const hands = this.tracker.hands;
-    return hands.find(h => h.side === 'right') ?? (hands.length === 1 ? hands[0] : null);
+  /** The hand that shapes: the right hand, or the only one in view. */
+  private shapingHand(): HandReading | null {
+    const { left, right } = this.handControl.readings;
+    return right ?? left ?? null;
+  }
+
+  /** Classify gestures once per tracking frame. */
+  private updateGestures(): void {
+    const v = this.camera.video;
+    if (this.camera.state !== 'live' || !v.videoWidth) { this.handControl.clear(); return; }
+    this.handControl.update(this.tracker.hands, this.tracker.seq, v.videoWidth / v.videoHeight, this.tracker.sampleMs);
   }
 
   /** Index fingertip, mirrored like the display, cast onto the axis plane (SPEC.md 4.4). */
@@ -294,7 +303,7 @@ export class App {
     const hand = this.camera.state === 'live' ? this.shapingHand() : null;
     const v = this.camera.video;
     if (!hand || !v.videoWidth) { this.handCursor = null; return; }
-    const tip = hand.landmarks[LM.INDEX_TIP];
+    const tip = hand.features.indexTip;
     const { u, v: vv } = rawToView(tip.x, tip.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
     const target = this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
     if (!target) { this.handCursor = null; return; }
@@ -329,12 +338,15 @@ export class App {
       const next = applyTool(this.shape, this.drag.tool, this.drag.point, dt, rate, shapeLimits(this.shape, this.printer));
       if (next !== this.shape) this.setShape(next);
     }
+    this.updateGestures();
     this.updateHandCursor(dt);
     const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
     if (this.drag || !this.handCursor) this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
     else this.stage.setCursor(this.handCursor, HAND_CURSOR_COLOR, false);
-    this.toolLabel.textContent = TOOLS[shown].label;
-    this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
+    // the label in the corner: the hand's gesture while a hand is shaping, else the mouse tool
+    const hand = this.drag ? null : this.shapingHand();
+    this.toolLabel.textContent = hand ? GESTURE_LABEL[hand.gesture] : TOOLS[shown].label;
+    this.toolLabel.style.setProperty('--tool', '#' + (hand ? HAND_CURSOR_COLOR : TOOLS[shown].color).toString(16).padStart(6, '0'));
     this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
     this.backdrop.update(innerWidth, innerHeight);
     this.exportPanel.update();

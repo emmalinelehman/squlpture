@@ -204,7 +204,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: the cursor follows the fingertip on the form without visible lag or jitter at rest
 
 ### Phase 3: Gestures
-- [ ] Classifier with hysteresis and hold time; on-screen gesture label
+- [x] Classifier with hysteresis and hold time; on-screen gesture label
 - [ ] Hand roles and the swap setting
 - [ ] Spin gesture with momentum, fist to brake
 - [ ] Press, pull, height, smooth, rest
