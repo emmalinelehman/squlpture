@@ -10,7 +10,7 @@ export type BackdropLevel = 'off' | 'low' | 'high';
 const LEVELS: Record<BackdropLevel, { width: number; blurPx: number; intensity: number }> = {
   off: { width: 0, blurPx: 0, intensity: 1 },
   low: { width: 320, blurPx: 2, intensity: 0.75 },
-  high: { width: 128, blurPx: 3, intensity: 0.45 },
+  high: { width: 200, blurPx: 3, intensity: 0.45 },
 };
 
 export class VideoBackdrop {

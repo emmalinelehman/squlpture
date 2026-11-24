@@ -200,7 +200,7 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Mirrored webcam as scene background, permission and denied states
 - [x] HandLandmarker, landmark smoothing, hand-detected indicator
 - [x] Fingertip cursor mapped onto the axis plane
-- [ ] Dim/blur control
+- [x] Dim/blur control
 - **Done when**: the cursor follows the fingertip on the form without visible lag or jitter at rest
 
 ### Phase 3: Gestures

@@ -24,6 +24,9 @@
     </div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
       <button type="button" class="btn icon" id="camToggle" aria-pressed="false" aria-label="Turn camera on" title="Turn camera on (C)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h7.5a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5zM13 9l4.5-2.5v7L13 11" /></svg></button>
+      <div class="seg" id="backdrop" aria-label="Camera backdrop" title="Soften a busy room (B)" hidden>
+        <button type="button" data-k="off">Clear</button><button type="button" data-k="low">Soft</button><button type="button" data-k="high">Dim</button>
+      </div>
       <div class="seg" id="tools" aria-label="Tool"></div>
       <label class="spin" title="Spin speed (← →, space to stop)">
         <span>Spin</span>

@@ -119,3 +119,5 @@ canvas.stage { cursor: none; }
 .hands .hand.seen { color: var(--ink); }
 .hands .hand.seen::before { background: var(--pass); border-color: var(--pass); box-shadow: 0 0 8px var(--pass); }
 .hands #handsMsg:empty { display: none; }
+
+.seg[hidden] { display: none; }
