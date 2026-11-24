@@ -7,7 +7,7 @@
 // (GPU or CPU delegate), so a worker is not worth it on this class of machine.
 
 import type { HandLandmarker } from '@mediapipe/tasks-vision';
-import { assignSides } from './hands';
+import { assignSides, isPlausibleHand } from './hands';
 import type { HandednessLabel, Side } from './handedness';
 import { LandmarkSmoother, type Landmark } from './oneEuro';
 
@@ -26,6 +26,10 @@ export const LM = { WRIST: 0, THUMB_TIP: 4, INDEX_MCP: 5, INDEX_TIP: 8, MIDDLE_M
 const MIN_INTERVAL_MS = 1000 / 30;
 /** a hand unseen this long starts fresh, so it doesn't glide in from where it left */
 const FORGET_MS = 300;
+/** don't detect until the camera has played this long: earlier frames can reach the model blank */
+const WARMUP_S = 0.25;
+/** consecutive frames of impossible output before the tracking graph is reset */
+const RESET_AFTER = 3;
 
 /** Diagnostics overrides from the page URL: ?delegate=cpu|gpu&detectWidth=480 */
 function urlOptions(): { delegate: 'GPU' | 'CPU' | null; detectWidth: number | null } {
@@ -59,6 +63,8 @@ export class HandTracker {
   /** width of the frame handed to the model; null = the full video */
   private readonly detectWidth: number | null = this.opts.detectWidth;
   private small: HTMLCanvasElement | null = null;
+  private startedAt: number | null = null;
+  private badFrames = 0;
 
   load(): Promise<void> {
     this.loading ??= this.doLoad();
@@ -69,6 +75,7 @@ export class HandTracker {
   start(video: HTMLVideoElement): void {
     this.stop();
     this.video = video;
+    this.startedAt = null;
     void this.load().then(() => this.schedule());
   }
 
@@ -89,8 +96,11 @@ export class HandTracker {
     if (!v?.requestVideoFrameCallback) return;
     this.rvfc = v.requestVideoFrameCallback(() => {
       if (this.video !== v) return;
-      this.detect(performance.now());
-      this.schedule();
+      try {
+        this.detect(performance.now());
+      } finally {
+        this.schedule(); // keep tracking even if one frame fails
+      }
     });
   }
 
@@ -141,6 +151,8 @@ export class HandTracker {
   private detect(nowMs: number): void {
     const v = this.video;
     if (!this.lm || !v || v.readyState < v.HAVE_CURRENT_DATA) return;
+    this.startedAt ??= v.currentTime;
+    if (v.currentTime - this.startedAt < WARMUP_S) return;
     if (nowMs - this.lastRun < MIN_INTERVAL_MS || v.currentTime === this.lastVideoTime) return;
     if (this.lastRun > 0) this.rateHz += (1000 / Math.max(1, nowMs - this.lastRun) - this.rateHz) * 0.1;
     this.lastRun = nowMs;
@@ -149,16 +161,27 @@ export class HandTracker {
     const res = this.lm.detectForVideo(this.frameFor(v), Math.round(nowMs));
     this.lastDetectMs = performance.now() - t0;
 
-    const dets = res.landmarks.map((pts, i) => ({
+    // drop impossible output; if it persists, VIDEO-mode tracking has locked onto it, so reset
+    const keep = res.landmarks.map(isPlausibleHand);
+    if (keep.some(k => !k)) {
+      if (++this.badFrames >= RESET_AFTER) {
+        this.badFrames = 0;
+        void this.lm.setOptions({ numHands: 2 }); // rebuilds the graph, which clears tracked hands
+      }
+    } else {
+      this.badFrames = 0;
+    }
+    const idx = keep.flatMap((k, i) => (k ? [i] : []));
+    const dets = idx.map(i => ({
       label: (res.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right') as HandednessLabel,
       score: res.handedness[i]?.[0]?.score ?? 0,
-      wristX: pts[0].x,
+      wristX: res.landmarks[i][0].x,
     }));
     const t = nowMs / 1000;
     this.hands = assignSides(dets).map((side, i) => {
       if (nowMs - this.lastSeen[side] > FORGET_MS) this.smoothers[side].reset();
       this.lastSeen[side] = nowMs;
-      const pts = res.landmarks[i].map(p => ({ x: p.x, y: p.y, z: p.z }));
+      const pts = res.landmarks[idx[i]].map(p => ({ x: p.x, y: p.y, z: p.z }));
       return { side, score: dets[i].score, landmarks: this.smoothers[side].smooth(pts, t) };
     });
   }

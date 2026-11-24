@@ -10,4 +10,5 @@ try {
 }
 const app = new App(stage);
 app.start();
-if (import.meta.env.DEV) (window as unknown as { squl: App }).squl = app; // for debugging and screenshot scripts
+// for debugging and screenshot scripts; in production builds only with ?debug in the URL
+if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) (window as unknown as { squl: App }).squl = app;

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { other, userSide, type HandednessLabel } from '../src/tracking/handedness';
-import { assignSides } from '../src/tracking/hands';
+import { assignSides, isPlausibleHand } from '../src/tracking/hands';
 import { rawToView } from '../src/tracking/videoFit';
 
 type FixtureRun = { flippedHorizontally: boolean; hands: { label: HandednessLabel; score: number; landmarks: [number, number, number][] }[] };
@@ -58,5 +58,23 @@ describe('assigning the user\'s hands', () => {
   it('handles one hand or none', () => {
     expect(assignSides([{ label: 'Left', score: 0.9, wristX: 0.5 }])).toEqual(['left']);
     expect(assignSides([])).toEqual([]);
+  });
+});
+
+describe('rejecting impossible hands', () => {
+  it('keeps a real hand from the model', () => {
+    const pts = raw.hands[0].landmarks.map(([x, y, z]) => ({ x, y, z }));
+    expect(isPlausibleHand(pts)).toBe(true);
+  });
+
+  it('drops collapsed output (all 21 points on one spot, as seen at startup in a production build)', () => {
+    const collapsed = Array.from({ length: 21 }, () => ({ x: 0.238, y: 0.347, z: 0 }));
+    expect(isPlausibleHand(collapsed)).toBe(false);
+  });
+
+  it('drops non-finite or incomplete output', () => {
+    const pts = raw.hands[0].landmarks.map(([x, y, z]) => ({ x, y, z }));
+    expect(isPlausibleHand([{ ...pts[0], x: NaN }, ...pts.slice(1)])).toBe(false);
+    expect(isPlausibleHand(pts.slice(0, 20))).toBe(false);
   });
 });

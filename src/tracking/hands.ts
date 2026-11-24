@@ -14,3 +14,18 @@ export function assignSides(dets: Detection[]): Side[] {
   }
   return sides;
 }
+
+/** Smallest landmark spread (fraction of the frame, in x or y) for a real hand. Garbage output,
+ *  seen when the model reads a frame before it has arrived, collapses all 21 points onto one. */
+export const MIN_HAND_SPREAD = 0.02;
+
+export function isPlausibleHand(landmarks: { x: number; y: number; z: number }[]): boolean {
+  if (landmarks.length !== 21) return false;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of landmarks) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return false;
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  return Math.max(maxX - minX, maxY - minY) >= MIN_HAND_SPREAD;
+}
