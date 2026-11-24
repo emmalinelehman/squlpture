@@ -1,0 +1,9 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d0e10;
+  --ink: #eceef1;
+  --dim: #9aa0a8;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, sans-serif; }
