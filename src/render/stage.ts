@@ -28,6 +28,8 @@ export class Stage {
   private readonly spin = new THREE.Group(); // turns with the turntable
   private readonly form = new THREE.Group(); // mm -> scene units
   private formMesh: THREE.Mesh | null = null;
+  private look: Look = DEFAULT_LOOK;
+  private simple = false;
   private material = makeMaterial(DEFAULT_LOOK.material, DEFAULT_LOOK.tint);
   private readonly plate: THREE.Group;
   private readonly shadow: THREE.Mesh;
@@ -114,9 +116,10 @@ export class Stage {
     return this.renderer.domElement;
   }
 
-  /** Rebuild the display mesh. Call only when the shape changes. */
-  setShape(shape: Shape, printer: PrinterProfile): void {
-    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 128);
+  /** Rebuild the display mesh. Call only when the shape changes. With `overhangDeg`, surfaces
+   *  that overhang by more than that many degrees are tinted red. */
+  setShape(shape: Shape, printer: PrinterProfile, overhangDeg: number | null = null): void {
+    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 128, overhangDeg);
     if (this.formMesh) {
       this.formMesh.geometry.dispose();
       this.formMesh.geometry = geo;
@@ -131,9 +134,17 @@ export class Stage {
 
   /** Material preset and tint (SPEC.md 5). */
   setLook(look: Look): void {
+    this.look = look;
     this.material.dispose();
-    this.material = makeMaterial(look.material, look.tint);
+    this.material = makeMaterial(look.material, look.tint, this.simple);
     if (this.formMesh) this.formMesh.material = this.material;
+  }
+
+  /** Performance fallback: translucent presets without transmission. */
+  setSimple(simple: boolean): void {
+    if (simple === this.simple) return;
+    this.simple = simple;
+    this.setLook(this.look);
   }
 
   setSpinAngle(angle: number): void {

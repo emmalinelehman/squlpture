@@ -33,10 +33,18 @@ export function validLook(v: unknown): Look {
   };
 }
 
-export function makeMaterial(id: MaterialId, tint: string): THREE.MeshPhysicalMaterial {
+/** `simple` = the performance fallback (SPEC.md 5): the translucent presets without
+ *  transmission, which costs an extra render of the scene every frame. */
+export function makeMaterial(id: MaterialId, tint: string, simple = false): THREE.MeshPhysicalMaterial {
   const c = new THREE.Color(tint);
   let m: THREE.MeshPhysicalMaterial;
-  switch (id) {
+  switch (simple && MATERIALS[id].translucent ? `${id}-simple` : id) {
+    case 'resin-simple':
+      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.4, clearcoat: 0.4, clearcoatRoughness: 0.25, transparent: true, opacity: 0.86 });
+      break;
+    case 'petg-simple':
+      m = new THREE.MeshPhysicalMaterial({ color: c.clone().lerp(new THREE.Color(0xffffff), 0.5), roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.04, transparent: true, opacity: 0.42 });
+      break;
     case 'resin':
       m = new THREE.MeshPhysicalMaterial({ color: c, transmission: 0.8, roughness: 0.4, thickness: 1.4, ior: 1.5, attenuationColor: c, attenuationDistance: 1.4, clearcoat: 0.4, clearcoatRoughness: 0.25 });
       break;
@@ -46,10 +54,11 @@ export function makeMaterial(id: MaterialId, tint: string): THREE.MeshPhysicalMa
     case 'silk':
       m = new THREE.MeshPhysicalMaterial({ color: c, metalness: 0.72, roughness: 0.27, clearcoat: 0.6, clearcoatRoughness: 0.2, anisotropy: 0.7, iridescence: 0.15 });
       break;
-    case 'glaze':
+    default: // glaze
       m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.55, clearcoat: 1, clearcoatRoughness: 0.04 });
       break;
   }
   m.side = THREE.DoubleSide;
+  m.vertexColors = true; // white, except the overhang tint
   return m;
 }

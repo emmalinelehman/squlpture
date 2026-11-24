@@ -1,11 +1,18 @@
 // Look panel (SPEC.md 5): material preset and tint. Sits at the right edge, like the export
 // panel, so it never covers the form.
 
+import type { PrinterProfile } from '../geometry';
 import { MATERIALS, TINTS, type Look, type MaterialId } from '../render/materials';
 
 export type LookPanelHost = {
   readonly look: Look;
   setLook(look: Look): void;
+  readonly printer: PrinterProfile;
+  readonly showOverhangs: boolean;
+  setShowOverhangs(on: boolean): void;
+  /** the performance fallback is active */
+  readonly simpleMaterial: boolean;
+  useFullQuality(): void;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -16,6 +23,9 @@ export class LookPanel {
   private readonly matSeg = $<HTMLDivElement>('materialSeg');
   private readonly note = $<HTMLParagraphElement>('materialNote');
   private readonly tints = $<HTMLDivElement>('tints');
+  private readonly overhang = $<HTMLInputElement>('overhangToggle');
+  private readonly overhangNote = $<HTMLParagraphElement>('overhangNote');
+  private readonly perfNote = $<HTMLParagraphElement>('perfNote');
   /** called when this panel opens, so the app can close the other one */
   onOpen: () => void = () => {};
 
@@ -26,6 +36,8 @@ export class LookPanel {
       .map(t => `<button type="button" class="swatch" data-k="${t.hex}" style="--c:${t.hex}" aria-label="${t.name}" title="${t.name}"></button>`).join('');
     this.matSeg.addEventListener('click', e => this.pick(e, k => host.setLook({ ...host.look, material: k as MaterialId })));
     this.tints.addEventListener('click', e => this.pick(e, k => host.setLook({ ...host.look, tint: k })));
+    this.overhang.addEventListener('change', () => { host.setShowOverhangs(this.overhang.checked); this.sync(); });
+    $('perfRestore').addEventListener('click', () => { host.useFullQuality(); this.sync(); });
     this.openBtn.addEventListener('click', () => this.toggle());
     $('lookClose').addEventListener('click', () => this.toggle(false));
     addEventListener('keydown', e => {
@@ -57,6 +69,12 @@ export class LookPanel {
     for (const b of this.matSeg.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === material));
     for (const b of this.tints.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === tint));
     this.note.textContent = MATERIALS[material].note;
+    const limit = this.host.printer.overhangDeg;
+    this.overhang.checked = this.host.showOverhangs;
+    this.overhangNote.textContent = !this.host.showOverhangs ? ''
+      : limit === null ? `${this.host.printer.shortLabel} printer: no overhang limit, the slicer adds supports.`
+      : `Red marks surfaces steeper than ${limit}° on the ${this.host.printer.shortLabel.toLowerCase()} printer.`;
+    this.perfNote.hidden = !(this.host.simpleMaterial && MATERIALS[material].translucent);
   }
 
   private pick(e: Event, fn: (k: string) => void): void {

@@ -2,16 +2,20 @@
 // from the shape data in src/geometry.
 
 import * as THREE from 'three';
-import type { ProfilePoint } from '../geometry';
+import { OVERHANG_TOLERANCE_DEG, overhangOfNormal, type ProfilePoint } from '../geometry';
 
 /** Normals that differ by more than this (degrees) get split, so the rim and base edges stay crisp. */
 const CREASE_DEG = 35;
 
 type StripPoint = { r: number; y: number; nr: number; ny: number; breakBefore: boolean };
 
+/** vertex color multiplier for surfaces steeper than the printer allows (SPEC.md 5) */
+const OVERHANG_TINT = [1, 0.22, 0.2] as const;
+
 /** Lathe an outline (cross-section in r, y) into a display BufferGeometry, about 128 segments.
- *  The outline runs counter-clockwise in the (r, y) plane, so (dy, -dr) points outward. */
-export function buildDisplayGeometry(outline: ProfilePoint[], segments = 128): THREE.BufferGeometry {
+ *  The outline runs counter-clockwise in the (r, y) plane, so (dy, -dr) points outward.
+ *  With `overhangDeg`, surfaces that overhang by more than that are tinted red. */
+export function buildDisplayGeometry(outline: ProfilePoint[], segments = 128, overhangDeg: number | null = null): THREE.BufferGeometry {
   const n = outline.length;
   // outward normal of each segment k -> k+1 (open polyline; the closing segment lies on the axis)
   const segN: [number, number][] = [];
@@ -41,6 +45,7 @@ export function buildDisplayGeometry(outline: ProfilePoint[], segments = 128): T
   const pos = new Float32Array(strip.length * cols * 3);
   const nor = new Float32Array(strip.length * cols * 3);
   const uv = new Float32Array(strip.length * cols * 2);
+  const col = new Float32Array(strip.length * cols * 3).fill(1);
   let arc = 0;
   const arcs: number[] = [];
   for (let k = 0; k < strip.length; k++) {
@@ -49,11 +54,14 @@ export function buildDisplayGeometry(outline: ProfilePoint[], segments = 128): T
   }
   for (let k = 0; k < strip.length; k++) {
     const s = strip[k];
+    // the base sits on the bed, so it is not an overhang
+    const over = overhangDeg !== null && s.y > 0.01 && overhangOfNormal(s.ny) > overhangDeg + OVERHANG_TOLERANCE_DEG;
     for (let j = 0; j < cols; j++) {
       const a = (j / segments) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
       const o = (k * cols + j) * 3;
       pos[o] = s.r * c; pos[o + 1] = s.y; pos[o + 2] = s.r * sn;
       nor[o] = s.nr * c; nor[o + 1] = s.ny; nor[o + 2] = s.nr * sn;
+      if (over) { col[o] = OVERHANG_TINT[0]; col[o + 1] = OVERHANG_TINT[1]; col[o + 2] = OVERHANG_TINT[2]; }
       const u = (k * cols + j) * 2;
       uv[u] = j / segments; uv[u + 1] = arcs[k] / (arc || 1);
     }
@@ -70,6 +78,7 @@ export function buildDisplayGeometry(outline: ProfilePoint[], segments = 128): T
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setIndex(idx);
   geo.computeBoundingSphere();
   return geo;

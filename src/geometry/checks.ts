@@ -89,6 +89,16 @@ export function steepestOverhang(profile: ProfilePoint[], shape: Shape, printer:
   return best;
 }
 
+/** Overhang of a surface from its unit outward normal's vertical part `ny`: degrees from
+ *  vertical that it leans out over empty space. 0 for walls that are vertical or lean back.
+ *  Matches steepestOverhang, so the preview tint and the export check agree. */
+export function overhangOfNormal(ny: number): number {
+  return ny < 0 ? (Math.asin(Math.min(1, -ny)) * 180) / Math.PI : 0;
+}
+
+/** The export check allows this much over the printer's limit before it warns, degrees. */
+export const OVERHANG_TOLERANCE_DEG = 0.5;
+
 export type Report = { checks: Check[]; readouts: Readouts };
 
 /** Everything except watertightness, which needs the full export mesh (see watertightCheck). */
@@ -113,7 +123,7 @@ export function runChecks(shape: Shape, printer: PrinterProfile, watertight: Che
 
   if (printer.overhangDeg !== null) {
     const o = steepestOverhang(profile, shape, printer);
-    const ok = o.deg <= printer.overhangDeg + 0.5;
+    const ok = o.deg <= printer.overhangDeg + OVERHANG_TOLERANCE_DEG;
     checks.push({
       id: 'overhang', label: 'Overhangs', status: ok ? 'pass' : 'warn',
       detail: ok ? `Steepest ${fmt(o.deg, 0)}° (limit ${printer.overhangDeg}°)` : `${fmt(o.deg, 0)}° at ${fmt(o.atY, 0)} mm up, over the ${printer.overhangDeg}° limit`,

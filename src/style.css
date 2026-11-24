@@ -136,3 +136,8 @@ canvas.stage { cursor: none; }
 /* keep the dock on one row at 1280 wide */
 .spin input { width: 110px; }
 @media (max-width: 1500px) { .dock .seg button kbd { display: none; } .dock { gap: 8px; } }
+.panel .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.panel .toggle input { width: 16px; height: 16px; accent-color: #cfe2ff; margin: 0; }
+.panel .note[hidden] { display: none; }
+.link { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; }
+.link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }

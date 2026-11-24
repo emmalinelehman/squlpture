@@ -21,7 +21,8 @@ import { LightMeter } from '../tracking/light';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { LookPanel } from '../ui/lookPanel';
-import { validLook, type Look } from '../render/materials';
+import { MATERIALS, validLook, type Look } from '../render/materials';
+import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
 import type { Pose } from '../gestures/pose';
@@ -48,6 +49,12 @@ export class App {
   private readonly lookPanel: LookPanel;
   /** material preset and tint (SPEC.md 5), remembered per browser */
   look: Look = validLook(readJson('squlpture.look'));
+  /** tint surfaces steeper than the printer allows (SPEC.md 5) */
+  showOverhangs = readJson('squlpture.overhangs') === true;
+  /** performance fallback: translucent presets drawn without transmission (SPEC.md 5) */
+  simpleMaterial = false;
+  private readonly frameBudget = new FrameBudget();
+  private perfFallback = new URLSearchParams(location.search).get('perf') !== 'off';
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
@@ -126,6 +133,30 @@ export class App {
     try { localStorage.setItem('squlpture.look', JSON.stringify(this.look)); } catch { /* not remembered */ }
   }
 
+  setShowOverhangs(on: boolean): void {
+    this.showOverhangs = on;
+    this.shapeDirty = true;
+    try { localStorage.setItem('squlpture.overhangs', JSON.stringify(on)); } catch { /* not remembered */ }
+  }
+
+  /** Back to the full material after the performance fallback. The user chose looks over
+   *  speed, so it stays that way until the page is reloaded. */
+  useFullQuality(): void {
+    this.simpleMaterial = false;
+    this.perfFallback = false;
+    this.stage.setSimple(false);
+  }
+
+  /** If frames stay over 25 ms for 2 s, draw translucent presets without transmission and say so. */
+  private watchFrameTime(frameMs: number): void {
+    if (!this.perfFallback || this.simpleMaterial || !MATERIALS[this.look.material].translucent || document.hidden) return;
+    if (!this.frameBudget.push(frameMs)) return;
+    this.simpleMaterial = true;
+    this.stage.setSimple(true);
+    this.lookPanel.sync();
+    this.flash('Switched to a simpler material to keep motion smooth.', 6000);
+  }
+
   setShape(shape: Shape): void {
     this.shape = shape;
     this.shapeDirty = true;
@@ -138,6 +169,7 @@ export class App {
     this.endDrag();
     this.history.record(this.shape);
     this.printer = PRINTERS[id];
+    this.lookPanel.sync();
     const p = this.printer;
     this.setShape(this.clamped({ ...this.shape, mode: p.defaultMode, wallMm: p.wallMm, floorMm: p.floorMm }));
   }
@@ -448,6 +480,7 @@ export class App {
     let first = true;
     this.stage.renderer.setAnimationLoop(now => {
       const dt = Math.min((now - last) / 1000, 0.05);
+      if (!first) this.watchFrameTime(now - last);
       last = now;
       this.update(dt, now);
       this.stage.render(dt, first);
@@ -510,7 +543,7 @@ export class App {
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;
     if (this.shapeDirty) {
-      this.stage.setShape(this.shape, this.printer);
+      this.stage.setShape(this.shape, this.printer, this.showOverhangs ? this.printer.overhangDeg : null);
       this.shapeDirty = false;
     }
   }
