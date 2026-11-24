@@ -16,6 +16,8 @@ import { Camera } from '../tracking/camera';
 import { HandTracker } from '../tracking/handTracker';
 import { coverFit, rawToView } from '../tracking/videoFit';
 import { HandsIndicator } from '../ui/handsIndicator';
+import { Onboarding } from '../ui/onboarding';
+import { LightMeter } from '../tracking/light';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { History } from './history';
@@ -48,6 +50,8 @@ export class App {
   /** false: left hand spins, right hand shapes (SPEC.md 4.2). true: the other way round. */
   handsSwapped = false;
   private readonly palmMotion = new PalmMotion();
+  private readonly onboarding = new Onboarding();
+  private readonly light = new LightMeter();
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
   handCursor: AxisPoint | null = null;
   /** what the shaping hand is doing; tool is null while its gesture has no effect (rest) */
@@ -83,7 +87,7 @@ export class App {
       $('swapHands').hidden = !live;
       this.backdrop.setActive(live);
       if (live) this.tracker.start(this.camera.video);
-      else this.tracker.stop();
+      else { this.tracker.stop(); this.light.reset(); }
     });
     this.cameraUi = new CameraUi(this.camera);
     void this.cameraUi.autoStart();
@@ -409,7 +413,8 @@ export class App {
 
   private update(dt: number, now: number): void {
     this.tracker.tick(now);
-    this.handsIndicator.update(this.camera.state, this.tracker, this.handsSwapped);
+    const live = this.camera.state === 'live';
+    this.handsIndicator.update(this.camera.state, this.tracker, this.handsSwapped, live && this.light.update(this.camera.video, now));
 
     this.updateGestures();
     this.updateSpin(dt);
@@ -422,10 +427,16 @@ export class App {
     const hand = this.drag ? null : this.shapingHand();
     this.stage.framingLocked = !!this.drag || !!hand; // the camera stays fixed while shaping
     const acting = this.drag ?? (this.handAction?.tool && this.handCursor ? { tool: this.handAction.tool, point: this.handCursor } : null);
+    let changed = false;
     if (acting) {
       const next = applyTool(this.shape, acting.tool, acting.point, dt, rate, shapeLimits(this.shape, this.printer));
-      if (next !== this.shape) this.setShape(next);
+      changed = next !== this.shape;
+      if (changed) this.setShape(next);
     }
+    this.onboarding.update(
+      live && this.tracker.state === 'ready', this.tracker.hands.length > 0, this.handsSwapped,
+      { swiping: Math.abs(this.palmMotion.vx) >= SWIPE_MIN, rpm: rpmOf(this.spin), tool: acting?.tool ?? null, changed }, dt, now,
+    );
 
     // cursor and corner label: the hand's action or gesture while a hand is shaping, else the mouse tool
     const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);

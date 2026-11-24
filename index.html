@@ -16,6 +16,13 @@
         <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
         <span id="handsMsg" aria-live="polite"></span>
       </div>
+      <div class="camchip onboard" id="onboard" hidden>
+        <span class="step" id="onboardStep"></span>
+        <b id="onboardTitle"></b>
+        <p id="onboardText" aria-live="polite"></p>
+        <span class="track" aria-hidden="true"><span id="onboardBar"></span></span>
+        <button type="button" class="btn small" id="onboardSkip">Skip</button>
+      </div>
       <div class="camchip" id="camChip" hidden>
         <span id="camMsg" aria-live="polite"></span>
         <button type="button" class="btn small" id="camStart" hidden></button>

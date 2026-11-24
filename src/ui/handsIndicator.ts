@@ -12,11 +12,12 @@ export class HandsIndicator {
   ) as Record<'left' | 'right', HTMLElement>;
   private last = '';
 
-  update(camera: CameraState, tracker: HandTracker, swapped: boolean): void {
+  update(camera: CameraState, tracker: HandTracker, swapped: boolean, lowLight: boolean): void {
     const seen = new Set(tracker.hands.map(h => h.side));
     const text = camera !== 'live' ? '' :
       tracker.state === 'loading' || tracker.state === 'idle' ? 'Loading hand tracking…' :
       tracker.state === 'error' ? 'Hand tracking could not start. The mouse still works.' :
+      lowLight ? 'Low light. Hands track better in a brighter room.' :
       seen.size === 0 ? 'Show your hands' : '';
     const key = `${camera}|${tracker.state}|${[...seen].join()}|${text}|${swapped}`;
     if (key === this.last) return;

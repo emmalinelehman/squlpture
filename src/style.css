@@ -122,3 +122,9 @@ canvas.stage { cursor: none; }
 .hands #handsMsg:empty { display: none; }
 
 .seg[hidden], .btn[hidden] { display: none; }
+.onboard { gap: 4px; width: 280px; }
+.onboard .step { color: var(--dim); font-size: 12px; }
+.onboard b { font-weight: 500; font-size: 15px; }
+.onboard p { margin: 0 0 4px; font-size: 13px; }
+.onboard .track { align-self: stretch; height: 3px; border-radius: 2px; background: var(--on); overflow: hidden; margin-bottom: 6px; }
+.onboard .track span { display: block; height: 100%; width: 0; background: var(--pass); transition: width 0.15s; }
