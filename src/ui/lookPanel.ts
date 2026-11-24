@@ -10,6 +10,8 @@ export type LookPanelHost = {
   readonly printer: PrinterProfile;
   readonly showOverhangs: boolean;
   setShowOverhangs(on: boolean): void;
+  readonly reducedMotion: boolean;
+  setReducedMotion(on: boolean): void;
   /** the performance fallback is active */
   readonly simpleMaterial: boolean;
   useFullQuality(): void;
@@ -26,6 +28,7 @@ export class LookPanel {
   private readonly overhang = $<HTMLInputElement>('overhangToggle');
   private readonly overhangNote = $<HTMLParagraphElement>('overhangNote');
   private readonly perfNote = $<HTMLParagraphElement>('perfNote');
+  private readonly motion = $<HTMLInputElement>('motionToggle');
   /** called when this panel opens, so the app can close the other one */
   onOpen: () => void = () => {};
 
@@ -37,6 +40,7 @@ export class LookPanel {
     this.matSeg.addEventListener('click', e => this.pick(e, k => host.setLook({ ...host.look, material: k as MaterialId })));
     this.tints.addEventListener('click', e => this.pick(e, k => host.setLook({ ...host.look, tint: k })));
     this.overhang.addEventListener('change', () => { host.setShowOverhangs(this.overhang.checked); this.sync(); });
+    this.motion.addEventListener('change', () => host.setReducedMotion(this.motion.checked));
     $('perfRestore').addEventListener('click', () => { host.useFullQuality(); this.sync(); });
     this.openBtn.addEventListener('click', () => this.toggle());
     $('lookClose').addEventListener('click', () => this.toggle(false));
@@ -71,6 +75,7 @@ export class LookPanel {
     this.note.textContent = MATERIALS[material].note;
     const limit = this.host.printer.overhangDeg;
     this.overhang.checked = this.host.showOverhangs;
+    this.motion.checked = this.host.reducedMotion;
     this.overhangNote.textContent = !this.host.showOverhangs ? ''
       : limit === null ? `${this.host.printer.shortLabel} printer: no overhang limit, the slicer adds supports.`
       : `Red marks surfaces steeper than ${limit}° on the ${this.host.printer.shortLabel.toLowerCase()} printer.`;

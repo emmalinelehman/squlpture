@@ -49,7 +49,7 @@ export class CameraUi {
   private render({ state, message }: CameraStatus): void {
     const live = state === 'live';
     this.toggle.setAttribute('aria-pressed', String(live));
-    this.toggle.title = live ? 'Turn camera off (C)' : 'Turn camera on (C)';
+    this.toggle.title = live ? 'Turn camera off (C)' : 'Turn camera on (C). Your camera stays on your device.';
     this.toggle.setAttribute('aria-label', live ? 'Turn camera off' : 'Turn camera on');
     const mouse = ' The mouse still works.';
     let text = '', button = '';

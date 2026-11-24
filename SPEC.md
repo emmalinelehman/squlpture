@@ -224,7 +224,7 @@ Each phase ends with something that runs. Commit after each task.
 ### Phase 6: Portfolio
 - [x] Record mode
 - [ ] README with a short demo GIF and a photo of a real print
-- [ ] Privacy line, accessibility pass (keyboard, focus, reduced motion)
+- [x] Privacy line, accessibility pass (keyboard, focus, reduced motion)
 
 ### Stretch
 - Free 3D strokes (tubes, auto base, connectivity warnings)

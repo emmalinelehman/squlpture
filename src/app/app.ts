@@ -9,7 +9,7 @@ import {
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
 import { sideFor } from '../gestures/roles';
 import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
-import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
+import { RPM, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
@@ -24,6 +24,7 @@ import { LookPanel } from '../ui/lookPanel';
 import { MATERIALS, validLook, type Look } from '../render/materials';
 import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
+import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
 import { Recorder, formatElapsed } from './recorder';
 import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
@@ -38,7 +39,9 @@ export class App {
   printer: PrinterProfile = PRINTERS[DEFAULT_PRINTER];
   preset: PresetId = DEFAULT_PRESET;
   shape: Shape;
-  spin: Spin = newSpin(20);
+  /** reduced motion (SPEC.md 8): slower idle spin, no decorative motion */
+  reducedMotion = resolveReducedMotion(readJson('squlpture.reducedMotion'), matchMedia('(prefers-reduced-motion: reduce)').matches);
+  spin: Spin = newSpin(idleRpm(this.reducedMotion));
   tool: Tool = 'press';
 
   private drag: { tool: Tool; point: AxisPoint; pointerId: number } | null = null;
@@ -111,6 +114,7 @@ export class App {
     this.exportPanel.onOpen = () => this.lookPanel.toggle(false, false);
     this.lookPanel.onOpen = () => this.exportPanel.toggle(false, false);
     this.stage.setLook(this.look);
+    this.applyReducedMotion();
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
     this.bindSwap();
@@ -184,6 +188,7 @@ export class App {
     this.setLook(r.project.look);
     this.lookPanel.sync();
     this.setShape(r.project.shape);
+    this.stage.reframe();
     return '';
   }
 
@@ -245,6 +250,19 @@ export class App {
     });
   }
 
+  setReducedMotion(on: boolean): void {
+    this.reducedMotion = on;
+    try { localStorage.setItem('squlpture.reducedMotion', JSON.stringify(on)); } catch { /* not remembered */ }
+    const rpm = rpmAfterMotionChange(this.spin.motor === null ? null : this.spin.motor / RPM, on);
+    if (rpm !== null) this.setSpinRpm(rpm);
+    this.applyReducedMotion();
+  }
+
+  private applyReducedMotion(): void {
+    document.body.classList.toggle('reduce-motion', this.reducedMotion);
+    this.stage.reducedMotion = this.reducedMotion;
+  }
+
   setShowOverhangs(on: boolean): void {
     this.showOverhangs = on;
     this.shapeDirty = true;
@@ -285,6 +303,7 @@ export class App {
     this.lookPanel.sync();
     const p = this.printer;
     this.setShape(this.clamped({ ...this.shape, mode: p.defaultMode, wallMm: p.wallMm, floorMm: p.floorMm }));
+    this.stage.reframe();
   }
 
   /** Undoable. */
@@ -315,6 +334,7 @@ export class App {
     this.preset = id;
     this.presetSelect.value = id;
     this.setShape(next);
+    this.stage.reframe();
   }
 
   /** Back to the current starting shape. Undoable. */
@@ -325,13 +345,13 @@ export class App {
   undo(): void {
     this.endDrag();
     const s = this.history.undo(this.shape);
-    if (s) this.setShape(this.clamped(s)); // the printer may have changed since the snapshot
+    if (s) { this.setShape(this.clamped(s)); this.stage.reframe(); } // the printer may have changed since the snapshot
   }
 
   redo(): void {
     this.endDrag();
     const s = this.history.redo(this.shape);
-    if (s) this.setShape(this.clamped(s));
+    if (s) { this.setShape(this.clamped(s)); this.stage.reframe(); }
   }
 
   private bindHistory(): void {
@@ -354,6 +374,7 @@ export class App {
   }
 
   private bindSpin(): void {
+    this.spinInput.value = String(Math.round(rpmOf(this.spin)));
     this.spinInput.addEventListener('input', () => this.setSpinRpm(Number(this.spinInput.value)));
     addEventListener('keydown', e => {
       if (isTyping(e.target)) return;
@@ -476,6 +497,7 @@ export class App {
     const profile = strokeToProfile(stroke, { rows: this.shape.radii.length, currentHeightMm: this.shape.heightMm, limits: shapeLimits(this.shape, this.printer) });
     if (!profile) { this.flash('Stroke too short. Draw the full side of the form.'); return; }
     this.setShape(this.clamped({ ...this.shape, ...profile }));
+    this.stage.reframe();
     this.selectTool('press');
   }
 

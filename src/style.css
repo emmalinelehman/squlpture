@@ -135,7 +135,14 @@ canvas.stage { cursor: none; }
 .swatch:focus-visible { outline: 2px solid var(--focus); outline-offset: 5px; }
 /* keep the dock on one row at 1280 wide */
 .spin input { width: 110px; }
-@media (max-width: 1500px) { .dock .seg button kbd { display: none; } .dock { gap: 8px; } }
+@media (max-width: 1500px) {
+  .dock .seg button kbd { display: none; }
+  .dock { gap: 6px; }
+  .dock .seg button, .dock .btn { padding: 0 9px; }
+  .dock .spin { padding: 0 10px; gap: 6px; }
+  .dock .spin input { width: 96px; }
+  .dock select.btn { padding-right: 26px; }
+}
 .panel .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .panel .toggle input { width: 16px; height: 16px; accent-color: #cfe2ff; margin: 0; }
 .panel .note[hidden] { display: none; }
@@ -149,3 +156,6 @@ body.recording .dock, body.recording .status, body.recording .panel { display: n
 .rec { position: fixed; right: 16px; top: 14px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0.8; }
 .rec[hidden] { display: none; }
 .rec::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #ff5a5a; }
+body.reduce-motion * { transition: none !important; }
+.panel .note.privacy { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--dline); font-size: 12px; }
+.toggle input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

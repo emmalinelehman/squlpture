@@ -47,6 +47,9 @@ export class Stage {
   private plateRadius = 1;
   private plateRadiusGoal = 1;
   framingLocked = false;
+  private reframing = false;
+  /** reduced motion (SPEC.md 8): the camera and plate jump to their new framing instead of easing */
+  reducedMotion = false;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -54,6 +57,8 @@ export class Stage {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.className = 'stage';
+    this.renderer.domElement.setAttribute('role', 'img');
+    this.renderer.domElement.setAttribute('aria-label', 'The form on its turntable. Shape it with the tools in the toolbar, the mouse, or your hands.');
     container.prepend(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(BACKDROP);
@@ -179,6 +184,12 @@ export class Stage {
     return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
   }
 
+  /** Frame the form again even while framing is locked: for changes that replace the form
+   *  (a preset, undo, an opened project, a finished stroke), which may not fit the old view. */
+  reframe(): void {
+    this.reframing = true;
+  }
+
   /** Frame the form with room to grow. Takes effect gradually, and not while framingLocked. */
   private fitTo(heightMm: number, maxRadiusMm: number): void {
     const h = Math.max(heightMm, 110) * SCENE_SCALE;
@@ -199,12 +210,14 @@ export class Stage {
   }
 
   render(dt: number, immediateFrame = false): void {
-    const k = immediateFrame ? 1 : 1 - Math.exp(-dt * 4);
-    if (!this.framingLocked || immediateFrame) {
+    const jump = immediateFrame || this.reducedMotion;
+    const k = jump ? 1 : 1 - Math.exp(-dt * 4);
+    if (!this.framingLocked || immediateFrame || this.reframing) {
       this.view.targetY += (this.fit.targetY - this.view.targetY) * k;
       this.view.distance += (this.fit.distance - this.view.distance) * k;
+      if (Math.abs(this.fit.distance - this.view.distance) < 0.01 && Math.abs(this.fit.targetY - this.view.targetY) < 0.01) this.reframing = false;
     }
-    this.plateRadius += (this.plateRadiusGoal - this.plateRadius) * (immediateFrame ? 1 : 1 - Math.exp(-dt * 6));
+    this.plateRadius += (this.plateRadiusGoal - this.plateRadius) * (jump ? 1 : 1 - Math.exp(-dt * 6));
     this.plate.scale.set(this.plateRadius, 1, this.plateRadius);
     this.shadow.scale.setScalar(this.plateRadius * 1.7);
 
