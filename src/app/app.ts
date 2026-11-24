@@ -10,7 +10,8 @@ import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '.
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
-import { HandTracker } from '../tracking/handTracker';
+import { HandTracker, LM, type TrackedHand } from '../tracking/handTracker';
+import { coverFit, rawToView } from '../tracking/videoFit';
 import { HandsIndicator } from '../ui/handsIndicator';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
@@ -18,6 +19,9 @@ import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const HAND_CURSOR_COLOR = 0xeceef1;
+/** time constant for easing the hand cursor between tracking samples, s */
+const CURSOR_EASE_S = 0.03;
 
 export class App {
   printer: PrinterProfile = PRINTERS[DEFAULT_PRINTER];
@@ -36,6 +40,8 @@ export class App {
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
+  /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
+  handCursor: AxisPoint | null = null;
   private readonly cameraUi: CameraUi;
   private readonly backdrop: VideoBackdrop;
   private wallEditing = false;
@@ -253,6 +259,27 @@ export class App {
     this.onGestureEnd();
   }
 
+  /** The hand that shapes. Phase 3 adds roles and the swap setting; until then the right hand, or the only one. */
+  private shapingHand(): TrackedHand | null {
+    const hands = this.tracker.hands;
+    return hands.find(h => h.side === 'right') ?? (hands.length === 1 ? hands[0] : null);
+  }
+
+  /** Index fingertip, mirrored like the display, cast onto the axis plane (SPEC.md 4.4). */
+  private updateHandCursor(dt: number): void {
+    const hand = this.camera.state === 'live' ? this.shapingHand() : null;
+    const v = this.camera.video;
+    if (!hand || !v.videoWidth) { this.handCursor = null; return; }
+    const tip = hand.landmarks[LM.INDEX_TIP];
+    const { u, v: vv } = rawToView(tip.x, tip.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
+    const target = this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
+    if (!target) { this.handCursor = null; return; }
+    if (!this.handCursor) { this.handCursor = target; return; }
+    // ease between ~20-30 Hz tracking samples so the cursor moves smoothly at the render rate
+    const k = 1 - Math.exp(-dt / CURSOR_EASE_S);
+    this.handCursor = { x: this.handCursor.x + (target.x - this.handCursor.x) * k, y: this.handCursor.y + (target.y - this.handCursor.y) * k };
+  }
+
   start(): void {
     let last = performance.now();
     let first = true;
@@ -278,8 +305,10 @@ export class App {
       const next = applyTool(this.shape, this.drag.tool, this.drag.point, dt, rate, shapeLimits(this.shape, this.printer));
       if (next !== this.shape) this.setShape(next);
     }
+    this.updateHandCursor(dt);
     const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
-    this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
+    if (this.drag || !this.handCursor) this.stage.setCursor(this.drag?.point ?? this.hover, TOOLS[shown].color, !!this.drag);
+    else this.stage.setCursor(this.handCursor, HAND_CURSOR_COLOR, false);
     this.toolLabel.textContent = TOOLS[shown].label;
     this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
     this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
