@@ -87,8 +87,23 @@
       <label class="toggle"><input type="checkbox" id="overhangToggle" /> <span>Show overhangs in red</span></label>
       <p class="note" id="overhangNote"></p>
       <label class="toggle"><input type="checkbox" id="motionToggle" /> <span>Reduce motion</span></label>
+      <label class="toggle"><input type="checkbox" id="fullGfxToggle" /> <span>Full graphics with the camera on</span></label>
+      <p class="note">Off by default: hand tracking and the glass materials share the graphics chip, and together they can overload a laptop. Turn on only if motion stays smooth.</p>
       <p class="note" id="perfNote" hidden>Using lower resolution and a simpler material to keep motion smooth. <button type="button" class="link" id="perfRestore">Use full quality</button></p>
       <p class="note privacy">Your camera stays on your device. Hand tracking runs in this browser; no video is uploaded.</p>
+    </aside>
+    <aside class="panel tune" id="tunePanel" aria-labelledby="tuneTitle" hidden>
+      <header>
+        <h2 id="tuneTitle">Tuning</h2>
+        <button type="button" class="close" id="tuneClose" aria-label="Close tuning panel" title="Close (Esc)">×</button>
+      </header>
+      <p class="note">Changes apply live and are remembered in this browser. Hover a slider for what it does. Debug overlay: <kbd>`</kbd></p>
+      <div id="tuneBody"></div>
+      <div class="pair">
+        <button type="button" class="btn small" id="tuneCopy">Copy values</button>
+        <button type="button" class="btn small" id="tuneReset">Defaults</button>
+      </div>
+      <p class="note" id="tuneStatus" aria-live="polite"></p>
     </aside>
     <script type="module" src="/src/main.ts"></script>
   </body>

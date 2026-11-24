@@ -9,7 +9,7 @@
 import type { HandLandmarker } from '@mediapipe/tasks-vision';
 import { assignSides, isPlausibleHand } from './hands';
 import type { HandednessLabel, Side } from './handedness';
-import { LandmarkSmoother, type Landmark } from './oneEuro';
+import { LANDMARK_FILTER, LandmarkSmoother, type Landmark, type OneEuroParams } from './oneEuro';
 
 export type TrackedHand = {
   side: Side;
@@ -64,11 +64,37 @@ export class HandTracker {
   private readonly smoothers: Record<Side, LandmarkSmoother> = { left: new LandmarkSmoother(), right: new LandmarkSmoother() };
   private readonly lastSeen: Record<Side, number> = { left: -Infinity, right: -Infinity };
   private readonly opts = urlOptions();
-  /** width of the frame handed to the model; null = the full video */
-  private readonly detectWidth: number | null = this.opts.detectWidth;
+  /** width of the frame handed to the model; null = the full video. ?detectWidth wins over setDetectWidth. */
+  private detectWidth: number | null = this.opts.detectWidth ?? 640;
+  /** presence and tracking confidence (live-tunable) */
+  private confidence = 0.3;
   private small: HTMLCanvasElement | null = null;
   private startedAt: number | null = null;
   private badFrames = 0;
+
+  /** Landmark smoothing (live-tunable). */
+  setFilter(p: OneEuroParams = LANDMARK_FILTER): void {
+    for (const side of ['left', 'right'] as const) this.smoothers[side].setParams(p);
+  }
+
+  /** Width of the frame given to the model, px; 0 = the full video. A URL ?detectWidth wins. */
+  setDetectWidth(w: number): void {
+    if (this.opts.detectWidth) return;
+    this.detectWidth = w > 0 ? w : null;
+  }
+
+  get detectSize(): string {
+    const v = this.video;
+    if (!v?.videoWidth) return '';
+    return !this.detectWidth || v.videoWidth <= this.detectWidth ? `${v.videoWidth} px` : `${this.detectWidth} px`;
+  }
+
+  /** Presence and tracking confidence. Lower keeps hands through fast moves. */
+  setConfidence(c: number): void {
+    if (Math.abs(c - this.confidence) < 1e-6) return;
+    this.confidence = c;
+    void this.lm?.setOptions({ minHandPresenceConfidence: c, minTrackingConfidence: c });
+  }
 
   load(): Promise<void> {
     this.loading ??= this.doLoad();
@@ -120,8 +146,8 @@ export class HandTracker {
         runningMode: 'VIDEO',
         numHands: 2,
         minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
+        minHandPresenceConfidence: this.confidence,
+        minTrackingConfidence: this.confidence,
       });
       if (this.opts.delegate === 'CPU') {
         this.lm = await make('CPU');

@@ -29,11 +29,13 @@ import { Recorder, formatElapsed } from './recorder';
 import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
 import type { Pose } from '../gestures/pose';
+import { tuningValue, validTuning, type Tuning } from './tuning';
+import { TuningPanel } from '../ui/tuningPanel';
+import { DebugOverlay } from '../ui/debugOverlay';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const HAND_CURSOR_COLOR = 0xeceef1;
-/** time constant for easing the hand cursor between tracking samples, s */
-const CURSOR_EASE_S = 0.03;
+const TUNING_KEY = 'squlpture.tuning';
 
 export class App {
   printer: PrinterProfile = PRINTERS[DEFAULT_PRINTER];
@@ -58,6 +60,15 @@ export class App {
   showOverhangs = readJson('squlpture.overhangs') === true;
   /** performance fallback: translucent presets drawn without transmission (SPEC.md 5) */
   simpleMaterial = false;
+  /** full graphics (transmission, up to 1.5x) even while the camera and hand tracking run.
+   *  Off by default: on an Intel Iris Plus Mac the two together could reset the GPU. */
+  fullGraphics = readJson('squlpture.fullGraphics') === true;
+  /** live-tunable feel values (Shift+T) */
+  tuning: Tuning = validTuning(readJson(TUNING_KEY));
+  private readonly tuningPanel: TuningPanel;
+  private readonly debugOverlay = new DebugOverlay();
+  /** frame time, ms, smoothed, for the debug overlay */
+  private frameMs = 16;
   private readonly frameBudget = new FrameBudget();
   private perfFallback = new URLSearchParams(location.search).get('perf') !== 'off';
   readonly camera = new Camera();
@@ -110,14 +121,18 @@ export class App {
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
     this.lookPanel = new LookPanel(this);
+    this.tuningPanel = new TuningPanel(this.tuning, t => this.setTuning(t));
     // one panel at a time, so the right edge never fills up
-    this.exportPanel.onOpen = () => this.lookPanel.toggle(false, false);
-    this.lookPanel.onOpen = () => this.exportPanel.toggle(false, false);
+    this.exportPanel.onOpen = () => { this.lookPanel.toggle(false, false); this.tuningPanel.toggle(false, false); };
+    this.lookPanel.onOpen = () => { this.exportPanel.toggle(false, false); this.tuningPanel.toggle(false, false); };
+    this.tuningPanel.onOpen = () => { this.exportPanel.toggle(false, false); this.lookPanel.toggle(false, false); };
+    this.applyTuning();
     this.stage.setLook(this.look);
     this.applyReducedMotion();
     let safe = false;
     try { safe = sessionStorage.getItem('squlpture.safeGraphics') === '1'; } catch { /* ignore */ }
-    if (safe) { this.simpleMaterial = true; this.stage.setSimple(true); this.lookPanel.sync(); }
+    if (safe) { this.simpleMaterial = true; this.lookPanel.sync(); }
+    this.updateGraphics();
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
     this.bindSwap();
@@ -130,6 +145,7 @@ export class App {
       this.backdrop.setActive(live);
       if (live) this.tracker.start(this.camera.video);
       else { this.tracker.stop(); this.light.reset(); }
+      this.updateGraphics();
     });
     this.cameraUi = new CameraUi(this.camera);
     void this.cameraUi.autoStart();
@@ -285,7 +301,35 @@ export class App {
     try { sessionStorage.removeItem('squlpture.safeGraphics'); } catch { /* ignore */ }
     this.simpleMaterial = false;
     this.perfFallback = false;
-    this.stage.setSimple(false);
+    this.updateGraphics();
+  }
+
+  /** Full graphics while the camera runs (Look panel). Remembered per browser. */
+  setFullGraphics(on: boolean): void {
+    this.fullGraphics = on;
+    try { localStorage.setItem('squlpture.fullGraphics', JSON.stringify(on)); } catch { /* not remembered */ }
+    this.updateGraphics();
+  }
+
+  /** Simple material at 1x when the performance fallback is on, or while the camera runs
+   *  unless full graphics was chosen. Hand tracking and the transmission material share the
+   *  GPU; together they reset it on an Intel Iris Plus Mac, which can take the machine down. */
+  private updateGraphics(): void {
+    this.stage.setSimple(this.simpleMaterial || (this.camera.state === 'live' && !this.fullGraphics));
+  }
+
+  setTuning(t: Tuning): void {
+    this.tuning = t;
+    try { localStorage.setItem(TUNING_KEY, JSON.stringify(t)); } catch { /* not remembered */ }
+    this.applyTuning();
+  }
+
+  /** Push tuning values to the parts that hold their own copy. */
+  private applyTuning(): void {
+    const t = this.tuning;
+    this.tracker.setFilter({ minCutoff: t.filterMinCutoff, beta: t.filterBeta, dCutoff: 1 });
+    this.tracker.setDetectWidth(tuningValue(t, 'detectWidth'));
+    this.tracker.setConfidence(t.trackConfidence);
   }
 
   /** If frames stay over 25 ms for 2 s, render at 1x and draw translucent presets without transmission, and say so. */
@@ -293,7 +337,7 @@ export class App {
     if (!this.perfFallback || this.simpleMaterial || document.hidden) return;
     if (!this.frameBudget.push(frameMs)) return;
     this.simpleMaterial = true;
-    this.stage.setSimple(true);
+    this.updateGraphics();
     this.lookPanel.sync();
     this.flash('Switched to a simpler material to keep motion smooth.', 6000);
   }
@@ -615,10 +659,9 @@ export class App {
     const { u, v: vv } = rawToView(tip.x, tip.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
     const target = this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
     if (!target) { this.handCursor = null; return; }
-    if (!this.handCursor) { this.handCursor = target; return; }
-    // ease between ~20-30 Hz tracking samples so the cursor moves smoothly at the render rate
-    const k = 1 - Math.exp(-dt / CURSOR_EASE_S);
-    this.handCursor = { x: this.handCursor.x + (target.x - this.handCursor.x) * k, y: this.handCursor.y + (target.y - this.handCursor.y) * k };
+    // no extra easing: the landmark filter already smooths, and every ms of lag shows
+    void dt;
+    this.handCursor = target;
   }
 
   start(): void {
@@ -626,7 +669,7 @@ export class App {
     let first = true;
     this.stage.renderer.setAnimationLoop(now => {
       const dt = Math.min((now - last) / 1000, 0.05);
-      if (!first) this.watchFrameTime(now - last);
+      if (!first) { this.watchFrameTime(now - last); this.frameMs += (now - last - this.frameMs) * 0.1; }
       last = now;
       this.update(dt, now);
       this.stage.render(dt, first);
@@ -686,6 +729,11 @@ export class App {
       : this.debug && hand ? `pinch ${hand.features.pinchRatio.toFixed(2)} · ${GESTURE_LABEL[hand.gesture]}` : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);
+    this.debugOverlay.draw(live ? this.tracker.hands : [], this.camera.video, new Map(), {
+      trackHz: this.tracker.rateHz, detectMs: this.tracker.lastDetectMs, frameMs: this.frameMs,
+      delegate: this.tracker.delegate ?? '', detectSize: this.tracker.detectSize,
+      pose: Object.values(this.handControl.readings).map(r => `${r!.side}: ${r!.gesture} (pinch ${r!.features.pinchRatio.toFixed(2)})`).join('  '),
+    });
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;

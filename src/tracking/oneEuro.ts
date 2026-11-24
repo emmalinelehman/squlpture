@@ -10,10 +10,10 @@ export type OneEuroParams = {
   dCutoff: number;
 };
 
-/** Tuned for MediaPipe's normalized image coordinates (0..1 across the frame) at about 30 Hz:
- *  at rest, jitter drops to about a third; moving half the frame in 0.25 s lags about 2.5% of
- *  the frame at the end of the move and settles within ~70 ms; a slow drift lags ~0.1 s. */
-export const LANDMARK_FILTER: OneEuroParams = { minCutoff: 0.5, beta: 5, dCutoff: 1.0 };
+/** Tuned for MediaPipe's normalized image coordinates (0..1 across the frame) at about 30 Hz.
+ *  Responsive over steady: fingertips have to follow the hand closely for shaping to feel
+ *  direct. Live-tunable (app/tuning.ts: filterMinCutoff, filterBeta). */
+export const LANDMARK_FILTER: OneEuroParams = { minCutoff: 1.5, beta: 8, dCutoff: 1.0 };
 
 const alpha = (cutoff: number, dt: number) => {
   const tau = 1 / (2 * Math.PI * cutoff);
@@ -25,7 +25,11 @@ export class OneEuroFilter {
   private dx = 0;
   private t = 0;
 
-  constructor(private readonly p: OneEuroParams = LANDMARK_FILTER) {}
+  constructor(private p: OneEuroParams = LANDMARK_FILTER) {}
+
+  setParams(p: OneEuroParams): void {
+    this.p = p;
+  }
 
   /** Filter a sample taken at time tSeconds. */
   filter(value: number, tSeconds: number): number {
@@ -56,7 +60,12 @@ export type Landmark = { x: number; y: number; z: number };
 export class LandmarkSmoother {
   private filters: OneEuroFilter[] = [];
 
-  constructor(private readonly p: OneEuroParams = LANDMARK_FILTER) {}
+  constructor(private p: OneEuroParams = LANDMARK_FILTER) {}
+
+  setParams(p: OneEuroParams): void {
+    this.p = p;
+    for (const f of this.filters) f.setParams(p);
+  }
 
   smooth(points: Landmark[], tSeconds: number): Landmark[] {
     while (this.filters.length < points.length * 3) this.filters.push(new OneEuroFilter(this.p));
