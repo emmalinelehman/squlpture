@@ -79,7 +79,7 @@ export class LookPanel {
     this.overhangNote.textContent = !this.host.showOverhangs ? ''
       : limit === null ? `${this.host.printer.shortLabel} printer: no overhang limit, the slicer adds supports.`
       : `Red marks surfaces steeper than ${limit}° on the ${this.host.printer.shortLabel.toLowerCase()} printer.`;
-    this.perfNote.hidden = !(this.host.simpleMaterial && MATERIALS[material].translucent);
+    this.perfNote.hidden = !this.host.simpleMaterial;
   }
 
   private pick(e: Event, fn: (k: string) => void): void {

@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div class="err" id="err">squlpture needs WebGL, which isn't available in this browser.</div>
+    <div class="err" id="err" role="alert">squlpture needs WebGL (3D graphics), which this browser has turned off. If it worked a moment ago, the browser switched it off after a graphics crash: quit the browser completely, open it again and reload. Your shape is saved.</div>
     <div class="status" id="status">
       <span id="toolLabel" aria-live="polite">Press</span><span id="spinLabel"></span><span id="hint" aria-live="polite"></span>
       <div class="hands" id="hands" hidden>
@@ -87,7 +87,7 @@
       <label class="toggle"><input type="checkbox" id="overhangToggle" /> <span>Show overhangs in red</span></label>
       <p class="note" id="overhangNote"></p>
       <label class="toggle"><input type="checkbox" id="motionToggle" /> <span>Reduce motion</span></label>
-      <p class="note" id="perfNote" hidden>Using a simpler material to keep motion smooth. <button type="button" class="link" id="perfRestore">Use full quality</button></p>
+      <p class="note" id="perfNote" hidden>Using lower resolution and a simpler material to keep motion smooth. <button type="button" class="link" id="perfRestore">Use full quality</button></p>
       <p class="note privacy">Your camera stays on your device. Hand tracking runs in this browser; no video is uploaded.</p>
     </aside>
     <script type="module" src="/src/main.ts"></script>

@@ -21,7 +21,7 @@ import { LightMeter } from '../tracking/light';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { LookPanel } from '../ui/lookPanel';
-import { MATERIALS, validLook, type Look } from '../render/materials';
+import { validLook, type Look } from '../render/materials';
 import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
 import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
@@ -115,6 +115,9 @@ export class App {
     this.lookPanel.onOpen = () => this.exportPanel.toggle(false, false);
     this.stage.setLook(this.look);
     this.applyReducedMotion();
+    let safe = false;
+    try { safe = sessionStorage.getItem('squlpture.safeGraphics') === '1'; } catch { /* ignore */ }
+    if (safe) { this.simpleMaterial = true; this.stage.setSimple(true); this.lookPanel.sync(); }
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
     this.bindSwap();
@@ -263,6 +266,13 @@ export class App {
     this.stage.reducedMotion = this.reducedMotion;
   }
 
+  /** The WebGL context was lost: stop the GPU work we control and save now. After a reset the
+   *  page reloads in safe mode (simpler material, 1x) so it does not overload the GPU again. */
+  onGraphicsLost(): void {
+    this.tracker.stop();
+    try { localStorage.setItem(AUTOSAVE_KEY, serializeProject(this.project)); } catch { /* ignore */ }
+  }
+
   setShowOverhangs(on: boolean): void {
     this.showOverhangs = on;
     this.shapeDirty = true;
@@ -272,14 +282,15 @@ export class App {
   /** Back to the full material after the performance fallback. The user chose looks over
    *  speed, so it stays that way until the page is reloaded. */
   useFullQuality(): void {
+    try { sessionStorage.removeItem('squlpture.safeGraphics'); } catch { /* ignore */ }
     this.simpleMaterial = false;
     this.perfFallback = false;
     this.stage.setSimple(false);
   }
 
-  /** If frames stay over 25 ms for 2 s, draw translucent presets without transmission and say so. */
+  /** If frames stay over 25 ms for 2 s, render at 1x and draw translucent presets without transmission, and say so. */
   private watchFrameTime(frameMs: number): void {
-    if (!this.perfFallback || this.simpleMaterial || !MATERIALS[this.look.material].translucent || document.hidden) return;
+    if (!this.perfFallback || this.simpleMaterial || document.hidden) return;
     if (!this.frameBudget.push(frameMs)) return;
     this.simpleMaterial = true;
     this.stage.setSimple(true);

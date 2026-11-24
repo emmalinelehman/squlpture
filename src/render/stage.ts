@@ -12,6 +12,10 @@ import { buildDisplayGeometry } from './formGeometry';
 import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
 
 export const SCENE_SCALE = 0.024; // scene units per mm
+/** Highest render resolution, as a multiple of CSS pixels. A Retina screen at 2x is four times
+ *  the pixels of 1x; with the transmission material and hand tracking sharing the GPU, that
+ *  overloaded an Intel Iris Plus Mac (about 67 ms per frame) until the GPU reset. */
+export const MAX_PIXEL_RATIO = 1.5;
 
 export const BACKDROP = 0x0d0e10;
 const FOV = 32;
@@ -47,13 +51,15 @@ export class Stage {
   private plateRadius = 1;
   private plateRadiusGoal = 1;
   framingLocked = false;
+  /** performance fallback: render at 1x CSS pixels */
+  private lowRes = false;
   private reframing = false;
   /** reduced motion (SPEC.md 8): the camera and plate jump to their new framing instead of easing */
   reducedMotion = false;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.className = 'stage';
@@ -145,11 +151,17 @@ export class Stage {
     if (this.formMesh) this.formMesh.material = this.material;
   }
 
-  /** Performance fallback: translucent presets without transmission. */
+  /** Performance fallback: translucent presets without transmission, rendered at 1x. */
   setSimple(simple: boolean): void {
     if (simple === this.simple) return;
     this.simple = simple;
+    this.lowRes = simple;
     this.setLook(this.look);
+    this.resize();
+  }
+
+  private pixelRatio(): number {
+    return this.lowRes ? 1 : Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
   }
 
   setSpinAngle(angle: number): void {
@@ -203,6 +215,7 @@ export class Stage {
 
   private resize(): void {
     const w = innerWidth, h = innerHeight;
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
