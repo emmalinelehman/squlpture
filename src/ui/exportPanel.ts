@@ -44,6 +44,8 @@ export class ExportPanel {
   private dirty = true;
   private lastReport = 0;
   private debounce = 0;
+  /** called when this panel opens, so the app can close the other one */
+  onOpen: () => void = () => {};
 
   constructor(private readonly host: ExportPanelHost) {
     this.printerSeg.innerHTML = (Object.keys(PRINTERS) as PrinterId[])
@@ -65,14 +67,16 @@ export class ExportPanel {
     return !this.el.hidden;
   }
 
-  toggle(open = !this.isOpen): void {
+  toggle(open = !this.isOpen, focus = true): void {
+    if (open === this.isOpen) return;
     this.el.hidden = !open;
     this.openBtn.setAttribute('aria-expanded', String(open));
     if (open) {
+      this.onOpen();
       this.dirty = true;
       this.update(true);
-      this.download.focus({ preventScroll: true });
-    } else {
+      if (focus) this.download.focus({ preventScroll: true });
+    } else if (focus) {
       this.openBtn.focus({ preventScroll: true });
     }
   }

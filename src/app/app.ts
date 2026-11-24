@@ -20,6 +20,8 @@ import { Onboarding } from '../ui/onboarding';
 import { LightMeter } from '../tracking/light';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
+import { LookPanel } from '../ui/lookPanel';
+import { validLook, type Look } from '../render/materials';
 import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
 import type { Pose } from '../gestures/pose';
@@ -43,6 +45,9 @@ export class App {
   private shapeDirty = true;
   readonly history = new History<Shape>(shapesEqual);
   private readonly exportPanel: ExportPanel;
+  private readonly lookPanel: LookPanel;
+  /** material preset and tint (SPEC.md 5), remembered per browser */
+  look: Look = validLook(readJson('squlpture.look'));
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
@@ -82,6 +87,11 @@ export class App {
     this.bindPointer();
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
+    this.lookPanel = new LookPanel(this);
+    // one panel at a time, so the right edge never fills up
+    this.exportPanel.onOpen = () => this.lookPanel.toggle(false, false);
+    this.lookPanel.onOpen = () => this.exportPanel.toggle(false, false);
+    this.stage.setLook(this.look);
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
     this.bindSwap();
@@ -99,6 +109,7 @@ export class App {
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'e') this.exportPanel.toggle();
+      else if (k === 'l') this.lookPanel.toggle();
       else if (k === 'c') document.getElementById('camToggle')!.click();
     });
   }
@@ -107,6 +118,12 @@ export class App {
     const p = this.printer;
     const s = presetShape(id, { wallMm: p.wallMm, floorMm: p.floorMm, mode: p.defaultMode });
     return clampShape(s, shapeLimits(s, p));
+  }
+
+  setLook(look: Look): void {
+    this.look = validLook(look);
+    this.stage.setLook(this.look);
+    try { localStorage.setItem('squlpture.look', JSON.stringify(this.look)); } catch { /* not remembered */ }
   }
 
   setShape(shape: Shape): void {
@@ -497,6 +514,10 @@ export class App {
       this.shapeDirty = false;
     }
   }
+}
+
+function readJson(key: string): unknown {
+  try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
 }
 
 /** True when a key press belongs to a text field or other control that uses arrows itself. */

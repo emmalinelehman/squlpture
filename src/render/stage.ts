@@ -9,7 +9,7 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { shapeOutline, type PrinterProfile, type Shape } from '../geometry';
 import { buildDisplayGeometry } from './formGeometry';
-import { makeMaterial } from './materials';
+import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
 
 export const SCENE_SCALE = 0.024; // scene units per mm
 
@@ -28,7 +28,7 @@ export class Stage {
   private readonly spin = new THREE.Group(); // turns with the turntable
   private readonly form = new THREE.Group(); // mm -> scene units
   private formMesh: THREE.Mesh | null = null;
-  private readonly material = makeMaterial('resin', '#cfe2ff');
+  private material = makeMaterial(DEFAULT_LOOK.material, DEFAULT_LOOK.tint);
   private readonly plate: THREE.Group;
   private readonly shadow: THREE.Mesh;
   private readonly cursor: THREE.Group;
@@ -127,6 +127,13 @@ export class Stage {
     const maxR = Math.max(...shape.radii);
     this.plateRadiusGoal = Math.max(maxR * 1.18, 42) * SCENE_SCALE;
     this.fitTo(shape.heightMm, maxR);
+  }
+
+  /** Material preset and tint (SPEC.md 5). */
+  setLook(look: Look): void {
+    this.material.dispose();
+    this.material = makeMaterial(look.material, look.tint);
+    if (this.formMesh) this.formMesh.material = this.material;
   }
 
   setSpinAngle(angle: number): void {

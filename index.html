@@ -47,6 +47,7 @@
         <button type="button" id="redo" class="icon" title="Redo (⇧⌘Z / Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13 5l4 4-4 4M16.5 9H8a5 5 0 0 0 0 10h2" /></svg></button>
         <button type="button" id="reset" title="Back to the starting shape (R)">Reset</button>
       </div>
+      <button type="button" class="btn" id="lookBtn" aria-controls="lookPanel" aria-expanded="false" title="Material and color (L)">Look</button>
       <button type="button" class="btn primary" id="exportBtn" aria-controls="exportPanel" aria-expanded="false" title="Export STL (E)">Export</button>
     </div>
     <aside class="panel" id="exportPanel" aria-labelledby="exportTitle" hidden>
@@ -66,6 +67,15 @@
       <dl class="readouts" id="readouts"></dl>
       <button type="button" class="btn primary wide" id="download">Download STL</button>
       <p class="note" id="downloadStatus" aria-live="polite"></p>
+    </aside>
+    <aside class="panel" id="lookPanel" aria-labelledby="lookTitle" hidden>
+      <header>
+        <h2 id="lookTitle">Look</h2>
+        <button type="button" class="close" id="lookClose" aria-label="Close look panel" title="Close (Esc)">×</button>
+      </header>
+      <div class="seg full" id="materialSeg" aria-label="Material"></div>
+      <p class="note" id="materialNote"></p>
+      <div class="tints" id="tints" role="group" aria-label="Color"></div>
     </aside>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -216,7 +216,7 @@ Each phase ends with something that runs. Commit after each task.
 - **Done when**: sketching a vase silhouette gives a recognizable vase in one stroke
 
 ### Phase 5: Look and polish
-- [ ] Material presets and tints from the material test; video refraction through translucent presets
+- [x] Material presets and tints from the material test; video refraction through translucent presets
 - [ ] Overhang tint, performance fallback
 - [ ] Save/open project, autosave
 - **Done when**: it looks finished at 1280 x 720 and on a 13-inch laptop screen
