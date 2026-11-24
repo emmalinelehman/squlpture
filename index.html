@@ -24,7 +24,26 @@
         <button type="button" id="redo" class="icon" title="Redo (⇧⌘Z / Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13 5l4 4-4 4M16.5 9H8a5 5 0 0 0 0 10h2" /></svg></button>
         <button type="button" id="reset" title="Back to the starting shape (R)">Reset</button>
       </div>
+      <button type="button" class="btn primary" id="exportBtn" aria-controls="exportPanel" aria-expanded="false" title="Export STL (E)">Export</button>
     </div>
+    <aside class="panel" id="exportPanel" aria-labelledby="exportTitle" hidden>
+      <header>
+        <h2 id="exportTitle">Export STL</h2>
+        <button type="button" class="close" id="exportClose" aria-label="Close export panel" title="Close (Esc)">×</button>
+      </header>
+      <div class="field"><span class="label">Printer</span><div class="seg" id="printerSeg" aria-label="Printer"></div></div>
+      <div class="field"><span class="label">Mode</span><div class="seg" id="modeSeg" aria-label="Mode"></div></div>
+      <p class="note" id="modeNote"></p>
+      <div class="field" id="wallField">
+        <label class="label" for="wall">Wall</label>
+        <input type="range" id="wall" />
+        <output id="wallOut" for="wall"></output>
+      </div>
+      <ul class="checks" id="checks" aria-label="Print checks"></ul>
+      <dl class="readouts" id="readouts"></dl>
+      <button type="button" class="btn primary wide" id="download">Download STL</button>
+      <p class="note" id="downloadStatus" aria-live="polite"></p>
+    </aside>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

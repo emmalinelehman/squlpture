@@ -5,3 +5,5 @@ export * from './shape';
 export * from './printers';
 export * from './presets';
 export * from './sculpt';
+export * from './export';
+export * from './checks';

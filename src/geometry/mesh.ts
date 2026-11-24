@@ -88,18 +88,35 @@ export type WatertightResult = { ok: boolean; badEdges: number; edges: number };
 /** Watertight check: every directed edge appears exactly once and its reverse exactly once.
  *  That means each edge is shared by exactly two triangles with consistent winding. */
 export function checkWatertight(indices: Uint32Array, vertexCount: number): WatertightResult {
-  const seen = new Map<number, number>();
-  const key = (u: number, v: number) => u * vertexCount + v;
+  // Directed edge u -> v as the exact integer u * V + v (< 2^53 for any mesh we make), sorted so
+  // duplicates sit together and each reverse edge is a binary search away. About 10x faster than a Map.
+  const V = vertexCount;
+  const keys = new Float64Array(indices.length);
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t], b = indices[t + 1], c = indices[t + 2];
-    for (const k of [key(a, b), key(b, c), key(c, a)]) seen.set(k, (seen.get(k) ?? 0) + 1);
+    keys[t] = a * V + b;
+    keys[t + 1] = b * V + c;
+    keys[t + 2] = c * V + a;
   }
-  let bad = 0;
-  for (const [k, count] of seen) {
-    const u = Math.floor(k / vertexCount), v = k % vertexCount;
-    if (count !== 1 || seen.get(key(v, u)) !== 1) bad++;
+  keys.sort();
+  const countOf = (k: number) => {
+    let lo = 0, hi = keys.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (keys[mid] < k) lo = mid + 1; else hi = mid; }
+    let n = 0;
+    while (lo + n < keys.length && keys[lo + n] === k) n++;
+    return n;
+  };
+  let bad = 0, distinct = 0;
+  for (let i = 0; i < keys.length;) {
+    const k = keys[i];
+    let n = 1;
+    while (i + n < keys.length && keys[i + n] === k) n++;
+    distinct++;
+    const u = Math.floor(k / V), v = k - u * V;
+    if (n !== 1 || countOf(v * V + u) !== 1) bad++;
+    i += n;
   }
-  return { ok: bad === 0, badEdges: bad, edges: seen.size / 2 };
+  return { ok: bad === 0, badEdges: bad, edges: distinct / 2 };
 }
 
 export type Bounds = {

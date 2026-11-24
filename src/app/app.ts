@@ -3,10 +3,11 @@
 
 import {
   DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, presetShape, shapeLimits, shapesEqual,
-  type PresetId, type PrinterProfile, type Shape,
+  type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
 import type { Stage } from '../render/stage';
+import { ExportPanel } from '../ui/exportPanel';
 import { History } from './history';
 import { TOOLS, applyTool, toolForDrag, type AxisPoint, type Tool } from './tools';
 
@@ -25,6 +26,8 @@ export class App {
 
   private shapeDirty = true;
   readonly history = new History<Shape>(shapesEqual);
+  private readonly exportPanel: ExportPanel;
+  private wallEditing = false;
   private readonly undoBtn = $<HTMLButtonElement>('undo');
   private readonly redoBtn = $<HTMLButtonElement>('redo');
   private readonly spinInput = $<HTMLInputElement>('spin');
@@ -41,6 +44,10 @@ export class App {
     this.bindTools();
     this.bindPointer();
     this.bindHistory();
+    this.exportPanel = new ExportPanel(this);
+    addEventListener('keydown', e => {
+      if (!isTyping(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e') this.exportPanel.toggle();
+    });
   }
 
   private makePreset(id: PresetId): Shape {
@@ -52,6 +59,37 @@ export class App {
   setShape(shape: Shape): void {
     this.shape = shape;
     this.shapeDirty = true;
+    this.exportPanel?.markDirty();
+  }
+
+  /** Switch printer: its default mode, wall and floor, then clamp to its build volume. Undoable. */
+  setPrinter(id: PrinterId): void {
+    if (id === this.printer.id) return;
+    this.endDrag();
+    this.history.record(this.shape);
+    this.printer = PRINTERS[id];
+    const p = this.printer;
+    this.setShape(this.clamped({ ...this.shape, mode: p.defaultMode, wallMm: p.wallMm, floorMm: p.floorMm }));
+  }
+
+  /** Undoable. */
+  setMode(mode: Mode): void {
+    if (mode === this.shape.mode) return;
+    this.endDrag();
+    this.history.record(this.shape);
+    this.setShape(this.clamped({ ...this.shape, mode }));
+  }
+
+  /** Wall slider: one undo step per drag of the slider. */
+  setWall(mm: number, done: boolean): void {
+    if (!this.wallEditing) { this.history.begin(this.shape); this.wallEditing = true; }
+    const wallMm = Math.max(this.printer.minWallMm, Math.round(mm * 10) / 10);
+    if (wallMm !== this.shape.wallMm) this.setShape(this.clamped({ ...this.shape, wallMm }));
+    if (done) { this.history.commit(this.shape); this.wallEditing = false; }
+  }
+
+  private clamped(s: Shape): Shape {
+    return clampShape(s, shapeLimits(s, this.printer));
   }
 
   /** Load a starting shape. Undoable. */
@@ -219,6 +257,7 @@ export class App {
     this.toolLabel.textContent = TOOLS[shown].label;
     this.toolLabel.style.setProperty('--tool', '#' + TOOLS[shown].color.toString(16).padStart(6, '0'));
     this.hint.textContent = this.drag && rate === 0 ? 'Spin the wheel to shape' : '';
+    this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;
     if (this.shapeDirty) {

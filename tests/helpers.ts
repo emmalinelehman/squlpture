@@ -48,14 +48,4 @@ export function parseBinarySTL(bytes: Uint8Array): ParsedSTL {
   return { header, triCount, normals, positions };
 }
 
-/** Shortest distance from point (r, y) to a polyline in the (r, y) plane. */
-export function distanceToPolyline(r: number, y: number, line: ProfilePoint[]): number {
-  let best = Infinity;
-  for (let i = 0; i < line.length - 1; i++) {
-    const a = line[i], b = line[i + 1];
-    const dr = b.r - a.r, dy = b.y - a.y;
-    const t = Math.max(0, Math.min(1, ((r - a.r) * dr + (y - a.y) * dy) / (dr * dr + dy * dy)));
-    best = Math.min(best, Math.hypot(r - (a.r + t * dr), y - (a.y + t * dy)));
-  }
-  return best;
-}
+export { distanceToPolyline } from '../src/geometry';

@@ -193,7 +193,7 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Turntable spin (slider + arrow keys), shaping only while spinning
 - [x] Mouse tools: press, pull, smooth, height
 - [x] Undo/redo, reset
-- [ ] Printer profiles, export panel with checks and readouts, STL download
+- [x] Printer profiles, export panel with checks and readouts, STL download
 - **Done when**: an STL made in the app opens in Lychee or Chitubox (resin) and in Bambu Studio or PrusaSlicer with no repair warnings, at the right size
 
 ### Phase 2: Camera and hand tracking

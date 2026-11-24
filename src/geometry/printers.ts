@@ -8,6 +8,7 @@ export type PrinterId = 'filament' | 'resin';
 export type PrinterProfile = {
   id: PrinterId;
   label: string;
+  shortLabel: string;
   defaultMode: Mode;
   wallMm: number;
   minWallMm: number;
@@ -28,6 +29,7 @@ export const PRINTERS: Record<PrinterId, PrinterProfile> = {
   filament: {
     id: 'filament',
     label: 'Filament (makerspace)',
+    shortLabel: 'Filament',
     defaultMode: 'solid',
     wallMm: 2.0,
     minWallMm: 1.2,
@@ -41,6 +43,7 @@ export const PRINTERS: Record<PrinterId, PrinterProfile> = {
   resin: {
     id: 'resin',
     label: 'Resin (home)',
+    shortLabel: 'Resin',
     defaultMode: 'hollow',
     wallMm: 1.6,
     minWallMm: 1.0,
