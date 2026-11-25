@@ -1,36 +1,24 @@
-// Export panel (SPEC.md 6.2): printer, mode, wall, checks, readouts, STL download.
+// Export panel (SPEC.md 6.2): printer, checks, readouts, STL download.
 // Sits at the right edge so it never covers the form.
 
-import {
-  PRINTERS, pendingWatertight, runChecks, shapeLimits, type Check, type Mode, type PrinterId, type PrinterProfile, type Report, type Shape,
-} from '../geometry';
+import { PRINTERS, cloneClay, pendingWatertight, runClayChecks, type Check, type Clay, type PrinterId, type PrinterProfile, type Report } from '../geometry';
 import type { ExportRequest, ExportResponse } from '../app/exportWorker';
 
 export type ExportPanelHost = {
-  readonly shape: Shape;
+  readonly clay: Clay;
+  /** goes up every time the clay changes (it is edited in place) */
+  readonly clayVersion: number;
   readonly printer: PrinterProfile;
   setPrinter(id: PrinterId): void;
-  setMode(mode: Mode): void;
-  /** live wall change while dragging the slider; `done` ends the undo step */
-  setWall(mm: number, done: boolean): void;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const MODE_NOTES: Record<Mode, string> = {
-  solid: 'Solid. Print it in your slicer’s vase (spiral) mode.',
-  hollow: 'Hollow with an open top. The wall is measured along the surface.',
-};
 const ICON: Record<Check['status'], string> = { pass: '✓', warn: '!', fail: '✕', pending: '…' };
 
 export class ExportPanel {
   private readonly el = $<HTMLElement>('exportPanel');
   private readonly openBtn = $<HTMLButtonElement>('exportBtn');
   private readonly printerSeg = $<HTMLDivElement>('printerSeg');
-  private readonly modeSeg = $<HTMLDivElement>('modeSeg');
-  private readonly modeNote = $<HTMLParagraphElement>('modeNote');
-  private readonly wallField = $<HTMLDivElement>('wallField');
-  private readonly wall = $<HTMLInputElement>('wall');
-  private readonly wallOut = $<HTMLOutputElement>('wallOut');
   private readonly checksEl = $<HTMLUListElement>('checks');
   private readonly readoutsEl = $<HTMLDListElement>('readouts');
   private readonly download = $<HTMLButtonElement>('download');
@@ -40,7 +28,7 @@ export class ExportPanel {
   private reqId = 0;
   private latestCheckId = 0;
   private watertight: Check = pendingWatertight();
-  private checkedShape: Shape | null = null;
+  private checkedVersion = -1;
   private dirty = true;
   private lastReport = 0;
   private debounce = 0;
@@ -50,11 +38,7 @@ export class ExportPanel {
   constructor(private readonly host: ExportPanelHost) {
     this.printerSeg.innerHTML = (Object.keys(PRINTERS) as PrinterId[])
       .map(id => `<button type="button" data-k="${id}" title="${PRINTERS[id].label}">${PRINTERS[id].shortLabel}</button>`).join('');
-    this.modeSeg.innerHTML = `<button type="button" data-k="solid">Solid</button><button type="button" data-k="hollow">Hollow</button>`;
     this.printerSeg.addEventListener('click', e => this.pick(e, k => host.setPrinter(k as PrinterId)));
-    this.modeSeg.addEventListener('click', e => this.pick(e, k => host.setMode(k as Mode)));
-    this.wall.addEventListener('input', () => host.setWall(Number(this.wall.value), false));
-    this.wall.addEventListener('change', () => host.setWall(Number(this.wall.value), true));
     this.openBtn.addEventListener('click', () => this.toggle());
     $('exportClose').addEventListener('click', () => this.toggle(false));
     this.download.addEventListener('click', () => this.requestDownload());
@@ -93,28 +77,14 @@ export class ExportPanel {
     if (!force && now - this.lastReport < 100) return;
     this.lastReport = now;
     this.dirty = false;
-    const { shape, printer } = this.host;
-    this.syncControls(shape, printer);
-    if (this.checkedShape !== shape) {
+    const { clay, printer } = this.host;
+    for (const b of this.printerSeg.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === printer.id));
+    if (this.checkedVersion !== this.host.clayVersion) {
       this.watertight = pendingWatertight();
       clearTimeout(this.debounce);
       this.debounce = window.setTimeout(() => this.checkWatertight(), 350);
     }
-    this.render(runChecks(shape, printer, this.watertight));
-  }
-
-  private syncControls(shape: Shape, printer: PrinterProfile): void {
-    for (const b of this.printerSeg.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === printer.id));
-    for (const b of this.modeSeg.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === shape.mode));
-    this.modeNote.textContent = MODE_NOTES[shape.mode];
-    this.wallField.hidden = shape.mode !== 'hollow';
-    this.wall.min = String(printer.minWallMm);
-    this.wall.max = '6';
-    this.wall.step = '0.1';
-    if (document.activeElement !== this.wall) this.wall.value = String(shape.wallMm);
-    this.wallOut.textContent = `${shape.wallMm.toFixed(1)} mm`;
-    const lim = shapeLimits(shape, printer);
-    this.wall.title = `Minimum ${printer.minWallMm} mm. Narrowest radius allowed: ${lim.minR.toFixed(1)} mm`;
+    this.render(runClayChecks(clay, printer, this.watertight));
   }
 
   private render({ checks, readouts: r }: Report): void {
@@ -127,7 +97,6 @@ export class ExportPanel {
     const rows: [string, string][] = [
       ['Height', `${r.heightMm.toFixed(0)} mm`],
       ['Max width', `${r.maxWidthMm.toFixed(0)} mm`],
-      ['Wall', r.wallMm === null ? 'solid' : `${r.wallMm.toFixed(1)} mm`],
       ['Volume', `${r.volumeCm3.toFixed(1)} cm³`],
       ['Weight', `about ${Math.round(r.grams)} g ${r.materialLabel}`],
     ];
@@ -147,7 +116,7 @@ export class ExportPanel {
 
   private send(wantSTL: boolean): Promise<ExportResponse> {
     const id = ++this.reqId;
-    const req: ExportRequest = { id, shape: this.host.shape, printerId: this.host.printer.id, wantSTL, time: Date.now() };
+    const req: ExportRequest = { id, clay: cloneClay(this.host.clay), wantSTL, time: Date.now() };
     const w = this.getWorker();
     return new Promise(resolve => {
       const onMsg = (e: MessageEvent<ExportResponse>) => {
@@ -161,12 +130,12 @@ export class ExportPanel {
   }
 
   private async checkWatertight(): Promise<void> {
-    const shape = this.host.shape;
+    const version = this.host.clayVersion;
     const id = ++this.latestCheckId;
     const res = await this.send(false);
-    if (id !== this.latestCheckId || shape !== this.host.shape) return; // superseded by a newer change
+    if (id !== this.latestCheckId || version !== this.host.clayVersion) return; // superseded by a newer change
     this.watertight = res.check;
-    this.checkedShape = shape;
+    this.checkedVersion = version;
     this.dirty = true;
     this.update(true);
   }
@@ -174,7 +143,7 @@ export class ExportPanel {
   private async requestDownload(): Promise<void> {
     this.download.disabled = true;
     this.status.textContent = 'Building the print mesh…';
-    const shape = this.host.shape;
+    const version = this.host.clayVersion;
     const res = await this.send(true);
     this.download.disabled = false;
     if (res.check.status !== 'pass' || !res.stl) {
@@ -183,7 +152,7 @@ export class ExportPanel {
       this.update(true);
       return;
     }
-    if (shape === this.host.shape) { this.watertight = res.check; this.checkedShape = shape; }
+    if (version === this.host.clayVersion) { this.watertight = res.check; this.checkedVersion = version; }
     const url = URL.createObjectURL(new Blob([res.stl], { type: 'model/stl' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: res.fileName });
     document.body.append(a);

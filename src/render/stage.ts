@@ -8,7 +8,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { shapeOutline, type PrinterProfile, type Shape } from '../geometry';
+import { shapeOutline, type Clay, type PrinterProfile, type SampleBox, type Shape } from '../geometry';
+import { CHUNK_CELLS, buildChunkGeometry } from './clayGeometry';
 import { buildDisplayGeometry } from './formGeometry';
 import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
 
@@ -24,8 +25,7 @@ const FOV = 32;
 const CAMERA_TILT_DEG = 9;
 
 export type Vec2 = { x: number; y: number };
-export const MAX_TIP_DOTS = 12;
-export const MAX_TOUCH_RINGS = 6;
+export const MAX_TIP_DOTS = 20;
 
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
@@ -34,7 +34,8 @@ export class Stage {
 
   private readonly spin = new THREE.Group(); // turns with the turntable
   private readonly form = new THREE.Group(); // mm -> scene units
-  private formMesh: THREE.Mesh | null = null;
+  /** the clay's surface, one mesh per block of cells, so a touch rebuilds only what it changed */
+  private readonly chunks = new Map<number, THREE.Mesh>();
   /** draw mode: a translucent preview of the form the stroke would make */
   private ghostMesh: THREE.Mesh | null = null;
   private readonly ghostMat = new THREE.MeshStandardMaterial({ color: 0xb49cff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 0.5 });
@@ -48,8 +49,6 @@ export class Stage {
   private readonly strokeLines: Line2[];
   /** a glow dot per fingertip contact, pooled */
   private readonly tipDots: THREE.Sprite[] = [];
-  /** a thin ring around the form at each height being touched, pooled */
-  private readonly touchRings: Line2[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly axisPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
@@ -117,21 +116,6 @@ export class Stage {
       this.scene.add(dot);
       this.tipDots.push(dot);
     }
-    // unit circle around the spin axis; each ring is scaled to its radius. Not in the spin
-    // group: a ring of revolution looks the same at every angle.
-    const circle: number[] = [];
-    for (let i = 0; i <= 96; i++) circle.push(Math.cos((i / 96) * Math.PI * 2), 0, Math.sin((i / 96) * Math.PI * 2));
-    const circleGeo = new LineGeometry().setPositions(circle);
-    for (let i = 0; i < MAX_TOUCH_RINGS; i++) {
-      const mat = new LineMaterial({ color: 0xdfe8ff, linewidth: 2, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-      const ring = new Line2(circleGeo, mat);
-      ring.renderOrder = 8;
-      ring.visible = false;
-      ring.frustumCulled = false;
-      this.scene.add(ring);
-      this.touchRings.push(ring);
-    }
-
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -162,36 +146,42 @@ export class Stage {
     });
   }
 
-  /** A thin ring around the form at each height being touched (mm), brighter for a firmer
-   *  touch (strength 0..1). Rings beyond the pool are dropped. */
-  setTouchRings(rings: { y: number; radiusMm: number; strength: number }[]): void {
-    this.touchRings.forEach((ring, i) => {
-      const r = rings[i];
-      ring.visible = !!r;
-      if (!r) return;
-      ring.position.y = r.y * SCENE_SCALE;
-      ring.scale.set(r.radiusMm * SCENE_SCALE, 1, r.radiusMm * SCENE_SCALE);
-      ring.material.opacity = 0.25 + 0.6 * Math.min(1, Math.max(0, r.strength));
-    });
-  }
-
   get canvas(): HTMLCanvasElement {
     return this.renderer.domElement;
   }
 
-  /** Rebuild the display mesh. Call only when the shape changes. With `overhangDeg`, surfaces
-   *  that overhang by more than that many degrees are tinted red. */
-  setShape(shape: Shape, printer: PrinterProfile, overhangDeg: number | null = null): void {
-    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 128, overhangDeg);
-    if (this.formMesh) {
-      this.formMesh.geometry.dispose();
-      this.formMesh.geometry = geo;
-    } else {
-      this.formMesh = new THREE.Mesh(geo, this.material);
-      this.form.add(this.formMesh);
+  /** Show the clay. With `dirty` (the samples a touch changed) only the blocks around them
+   *  are rebuilt; without it, everything. With `overhangDeg`, surfaces that overhang by more
+   *  than that many degrees are tinted red. */
+  setClay(clay: Clay, dirty: SampleBox | null = null, overhangDeg: number | null = null): void {
+    const C = CHUNK_CELLS;
+    const cx = Math.ceil((clay.nx - 1) / C), cy = Math.ceil((clay.ny - 1) / C), cz = Math.ceil((clay.nz - 1) / C);
+    // a sample belongs to the cells on both sides of it, and normals read one more sample out
+    const lo = (v: number) => Math.max(0, Math.floor((v - 3) / C));
+    const hi = (v: number, n: number) => Math.min(n - 1, Math.floor((v + 2) / C));
+    const [a0, a1, b0, b1, c0, c1] = dirty
+      ? [lo(dirty.i0), hi(dirty.i1, cx), lo(dirty.j0), hi(dirty.j1, cy), lo(dirty.k0), hi(dirty.k1, cz)]
+      : [0, cx - 1, 0, cy - 1, 0, cz - 1];
+    for (let c = c0; c <= c1; c++) for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
+      const key = a + cx * (b + cy * c);
+      const geo = buildChunkGeometry(clay, a, b, c, overhangDeg);
+      let mesh = this.chunks.get(key);
+      if (!geo) { if (mesh) mesh.visible = false; continue; }
+      if (mesh) {
+        mesh.geometry.dispose();
+        mesh.geometry = geo;
+        mesh.visible = true;
+      } else {
+        mesh = new THREE.Mesh(geo, this.material);
+        this.chunks.set(key, mesh);
+        this.form.add(mesh);
+      }
     }
-    const maxR = Math.max(...shape.radii);
-    this.fitTo(shape.heightMm, maxR);
+  }
+
+  /** Frame a form of this size (mm). Takes effect gradually, and not while framingLocked. */
+  frame(heightMm: number, maxRadiusMm: number): void {
+    this.fitTo(heightMm, maxRadiusMm);
   }
 
   /** Draw mode preview: the form a stroke would make, translucent over the real one and
@@ -218,7 +208,7 @@ export class Stage {
     this.look = look;
     this.material.dispose();
     this.material = makeMaterial(look.material, look.tint, this.simple);
-    if (this.formMesh) this.formMesh.material = this.material;
+    for (const mesh of this.chunks.values()) mesh.material = this.material;
   }
 
   /** Performance fallback: translucent presets without transmission, rendered at 1x. */
@@ -289,7 +279,7 @@ export class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    for (const line of [...this.strokeLines, ...this.touchRings]) line.material.resolution.set(w, h);
+    for (const line of this.strokeLines) line.material.resolution.set(w, h);
   }
 
   render(dt: number, immediateFrame = false): void {

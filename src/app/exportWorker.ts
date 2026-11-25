@@ -1,8 +1,9 @@
-// Builds the export mesh off the main thread: watertight check (~0.2-0.4 s) and STL bytes.
+// Builds the export mesh off the main thread: the clay's surface, the watertight check and
+// the STL bytes. Always rebuilt from the clay, never from the display mesh.
 
-import { PRINTERS, buildExportMesh, exportFileName, toBinarySTL, watertightCheck, type Check, type PrinterId, type Shape } from '../geometry';
+import { clayMesh, exportFileName, toBinarySTL, watertightCheck, type Check, type Clay } from '../geometry';
 
-export type ExportRequest = { id: number; shape: Shape; printerId: PrinterId; wantSTL: boolean; time: number };
+export type ExportRequest = { id: number; clay: Clay; wantSTL: boolean; time: number };
 export type ExportResponse = { id: number; check: Check; stl: ArrayBuffer | null; fileName: string };
 
 // minimal worker scope type (adding lib "webworker" would clash with the DOM types app-wide)
@@ -12,9 +13,11 @@ const ctx = self as unknown as {
 };
 
 ctx.onmessage = e => {
-  const { id, shape, printerId, wantSTL, time } = e.data;
-  const mesh = buildExportMesh(shape, PRINTERS[printerId]);
-  const check = watertightCheck(mesh);
+  const { id, clay, wantSTL, time } = e.data;
+  const mesh = clayMesh(clay);
+  const check: Check = mesh.indices.length === 0
+    ? { id: 'watertight', label: 'Watertight', status: 'fail', detail: 'There is no clay left to print' }
+    : watertightCheck(mesh);
   // never hand out an STL that failed the watertight test
   const stl = wantSTL && check.status === 'pass' ? toBinarySTL(mesh).buffer as ArrayBuffer : null;
   const res: ExportResponse = { id, check, stl, fileName: exportFileName(new Date(time)) };

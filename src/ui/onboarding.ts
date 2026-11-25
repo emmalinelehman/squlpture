@@ -30,8 +30,8 @@ export class Onboarding {
     return this.pending;
   }
 
-  /** Call every frame. `ready` = camera live and hand tracking loaded; `hollow` = the form has an opening. */
-  update(ready: boolean, handVisible: boolean, hollow: boolean, input: WalkthroughInput, dt: number, nowMs: number): void {
+  /** Call every frame. `ready` = camera live and hand tracking loaded. */
+  update(ready: boolean, handVisible: boolean, input: WalkthroughInput, dt: number, nowMs: number): void {
     if (!this.pending) return;
     if (!ready) { this.show(''); return; }
     if (this.finishedAt) {
@@ -52,7 +52,7 @@ export class Onboarding {
       this.skipBtn.textContent = 'Close';
       return;
     }
-    this.render(`Step ${this.walk.index + 1} of ${STEPS.length}`, s.title, s.text(hollow), this.walk.fraction, `${s.id}|${hollow}`);
+    this.render(`Step ${this.walk.index + 1} of ${STEPS.length}`, s.title, s.text, this.walk.fraction, s.id);
   }
 
   private render(step: string, title: string, text: string, fraction: number, key: string): void {

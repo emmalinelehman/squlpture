@@ -1,36 +1,32 @@
 // First-run walkthrough (SPEC.md 4.7): each step is completed by doing it.
 // Pure state machine; the card that shows it is ui/onboarding.ts.
 
-export type StepId = 'touch' | 'grow' | 'widen' | 'speed' | 'stop';
+export type StepId = 'push' | 'stop' | 'scoop' | 'grab' | 'turn';
 
-/** `hollow`: the form has an opening to reach into. */
-export type Step = { id: StepId; title: string; text: (hollow: boolean) => string };
+export type Step = { id: StepId; title: string; text: string };
 
 export const STEPS: Step[] = [
-  { id: 'touch', title: 'Touch', text: () => 'Bring a fingertip in from the side and push it into the spinning form. Any finger, either hand.' },
-  { id: 'grow', title: 'Squeeze', text: () => 'Squeeze the form between both hands. It grows taller, like clay.' },
-  { id: 'widen', title: 'Widen', text: hollow => hollow
-    ? 'Reach down through the opening and push the wall outward from inside.'
-    : 'Pinch the wall and pull it outward.' },
-  { id: 'speed', title: 'Speed', text: () => 'Swipe an open hand sideways beside the form, clear of it, to change the speed.' },
-  { id: 'stop', title: 'Stop and start', text: () => 'Hold up two fists to stop the wheel. Do it again to start it.' },
+  { id: 'push', title: 'Push', text: 'Bring a fingertip in from the side and press it into the spinning clay. It cuts a ring all the way round.' },
+  { id: 'stop', title: 'Stop the wheel', text: 'Hold up two fists, or press Space. On a stopped form a touch shapes only the spot under your fingers.' },
+  { id: 'scoop', title: 'Scoop', text: 'Curl all your fingers into a hook and dig into the clay from the side or the top. A curled hand carries clay away.' },
+  { id: 'grab', title: 'Pinch and pull', text: 'Pinch the surface and pull. The clay comes with you.' },
+  { id: 'turn', title: 'Turn it', text: 'Swipe an open hand beside the form to turn another side toward your fingers.' },
 ];
 
 /** What is happening this frame. */
 export type WalkthroughInput = {
+  /** a pushing finger, a scooping finger, a pinch is changing the clay */
+  pushing: boolean;
+  scooping: boolean;
+  grabbing: boolean;
   /** an open hand is swiping beside the form */
   swiping: boolean;
-  /** a touch pushed the wall in / out this frame */
-  pushedIn: boolean;
-  pushedOut: boolean;
-  /** height change this frame, mm */
-  heightDelta: number;
   /** the wheel is stopped on purpose */
   paused: boolean;
 };
 
-/** seconds of doing a step that complete it (the stop step is an event, not a duration) */
-const NEED_S: Record<StepId, number> = { touch: 0.5, grow: 0.4, widen: 0.5, speed: 0.2, stop: 1 };
+/** seconds of doing a step that complete it */
+const NEED_S: Record<StepId, number> = { push: 0.5, stop: 0.3, scoop: 0.5, grab: 0.4, turn: 0.2 };
 
 export class Walkthrough {
   index = 0;
@@ -54,18 +50,13 @@ export class Walkthrough {
   update(input: WalkthroughInput, dt: number): boolean {
     const s = this.step;
     if (!s) return false;
-    if (s.id === 'stop') {
-      // stop the wheel (half way), then start it again
-      if (input.paused) this.progress = 0.5;
-      else if (this.progress > 0) this.progress = 1;
-    } else {
-      const doing =
-        s.id === 'touch' ? input.pushedIn :
-        s.id === 'grow' ? input.heightDelta > 0 :
-        s.id === 'widen' ? input.pushedOut :
-        input.swiping;
-      if (doing) this.progress += dt;
-    }
+    const doing =
+      s.id === 'push' ? input.pushing :
+      s.id === 'stop' ? input.paused :
+      s.id === 'scoop' ? input.scooping :
+      s.id === 'grab' ? input.grabbing :
+      input.swiping;
+    if (doing) this.progress += dt;
     if (this.progress < NEED_S[s.id]) return false;
     this.index++;
     this.progress = 0;

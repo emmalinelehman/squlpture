@@ -12,9 +12,9 @@ describe('tuning values (prompts/02 Step 1)', () => {
   });
 
   it('keeps valid saved values, drops junk, clamps out-of-range ones', () => {
-    const t = validTuning({ strength: 20, contactMm: 'big', volume: 7, nonsense: 1 });
+    const t = validTuning({ strength: 20, fingerMm: 'big', volume: 7, nonsense: 1 });
     expect(t.strength).toBe(20);
-    expect(t.contactMm).toBe(defaultTuning().contactMm);
+    expect(t.fingerMm).toBe(defaultTuning().fingerMm);
     expect(t.volume).toBe(1);
     expect(validTuning(null)).toEqual(defaultTuning());
   });
@@ -29,6 +29,6 @@ describe('tuning values (prompts/02 Step 1)', () => {
 
   it('copies only the values that changed', () => {
     expect(changedTuning(defaultTuning())).toEqual({});
-    expect(changedTuning({ ...defaultTuning(), falloffMm: 20 })).toEqual({ falloffMm: 20 });
+    expect(changedTuning({ ...defaultTuning(), palmMm: 30 })).toEqual({ palmMm: 30 });
   });
 });

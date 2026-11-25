@@ -4,8 +4,8 @@
 
 export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
-  | 'spinRpm' | 'fullShapingRpm' | 'swipeGain'
-  | 'strength' | 'contactMm' | 'falloffMm' | 'volume' | 'lift' | 'autoSmooth' | 'grabReachMm'
+  | 'spinRpm' | 'swipeGain'
+  | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
   | 'drawSmoothMm' | 'drawBlendMm' | 'penPoint';
 
 export type TuningDef = {
@@ -35,24 +35,22 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'Presence and tracking confidence. Lower keeps hands through fast moves, higher drops doubtful ones.' },
   { key: 'spinRpm', group: 'Spin', label: 'Start speed', min: 5, max: 90, step: 5, def: 30, unit: 'rpm',
     help: 'Speed the wheel runs at when the app starts.' },
-  { key: 'fullShapingRpm', group: 'Spin', label: 'Full shaping at', min: 3, max: 60, step: 1, def: 15, unit: 'rpm',
-    help: 'Shaping is at full strength at or above this speed, and off when stopped.' },
   { key: 'swipeGain', group: 'Spin', label: 'Swipe gain', min: 1, max: 10, step: 0.5, def: 4,
     help: 'Wheel speed per palm speed when swiping beside the form.' },
-  { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 10, unit: '/s',
-    help: 'How fast the wall follows a touching finger.' },
-  { key: 'contactMm', group: 'Shaping', label: 'Finger size', min: 0, max: 20, step: 0.5, def: 6, unit: 'mm',
-    help: 'Radius of a fingertip. Bigger = a finger acts from farther outside the outline.' },
-  { key: 'falloffMm', group: 'Shaping', label: 'Touch width', min: 3, max: 40, step: 1, def: 9, unit: 'mm',
-    help: 'How far up and down a touch spreads (gaussian sigma). Several fingers together spread wider.' },
+  { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 12, unit: '/s',
+    help: 'How fast the clay gives way to a touch. On a spinning form a ring takes a few turns.' },
+  { key: 'fingerMm', group: 'Shaping', label: 'Finger size', min: 3, max: 16, step: 0.5, def: 7, unit: 'mm',
+    help: 'Radius of a pushing fingertip. Bigger = wider, softer dents.' },
+  { key: 'scoopMm', group: 'Shaping', label: 'Scoop size', min: 3, max: 20, step: 0.5, def: 9, unit: 'mm',
+    help: 'Radius of a curled finger, which digs clay out.' },
+  { key: 'palmMm', group: 'Shaping', label: 'Palm size', min: 10, max: 40, step: 1, def: 22, unit: 'mm',
+    help: 'Radius of the open palm, a big soft push that flattens and smooths.' },
+  { key: 'grabMm', group: 'Shaping', label: 'Pinch size', min: 6, max: 40, step: 1, def: 16, unit: 'mm',
+    help: 'How much clay a pinch carries with it. It also grabs from this far away.' },
   { key: 'volume', group: 'Shaping', label: 'Keep volume', min: 0, max: 1, step: 0.05, def: 0.6,
-    help: 'Squeezing in makes it taller and pressing down makes it wider, like clay. 0 = off.' },
-  { key: 'lift', group: 'Shaping', label: 'Drag clay', min: 0, max: 1.5, step: 0.05, def: 0.7,
-    help: 'How much the clay follows a finger sliding along the wall: up pulls it taller, down packs it squatter. 0 = off.' },
-  { key: 'autoSmooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
-    help: 'Smoothing on touched rows, so tracking noise never makes the form jagged.' },
-  { key: 'grabReachMm', group: 'Shaping', label: 'Pinch reach', min: 0, max: 40, step: 1, def: 15, unit: 'mm',
-    help: 'A pinch grabs the wall when it starts this close to it.' },
+    help: 'How much of the clay a push displaces bulges up around the dent. 0 = it just disappears.' },
+  { key: 'smooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
+    help: 'Smoothing where a finger pushes, so tracking noise never leaves the clay rough.' },
   { key: 'drawSmoothMm', group: 'Draw', label: 'Stroke smoothing', min: 0, max: 15, step: 0.5, def: 4, unit: 'mm',
     help: 'Smooths hand jitter out of a drawn stroke.' },
   { key: 'drawBlendMm', group: 'Draw', label: 'Stroke blend', min: 0, max: 40, step: 1, def: 12, unit: 'mm',

@@ -2,40 +2,41 @@ import { describe, expect, it } from 'vitest';
 import { STEPS, Walkthrough, type WalkthroughInput } from '../src/app/walkthrough';
 import { LOW_LIGHT, OK_LIGHT, isLowLight, meanLuma } from '../src/tracking/light';
 
-const idle: WalkthroughInput = { swiping: false, pushedIn: false, pushedOut: false, heightDelta: 0, paused: false };
+const idle: WalkthroughInput = { pushing: false, scooping: false, grabbing: false, swiping: false, paused: false };
 function run(w: Walkthrough, input: Partial<WalkthroughInput>, seconds: number): void {
   for (let i = 0, n = Math.round(seconds * 60); i < n; i++) w.update({ ...idle, ...input }, 1 / 60);
 }
 
 describe('walkthrough', () => {
-  it('has five steps: touch, grow, widen, speed, stop', () => {
-    expect(STEPS.map(s => s.id)).toEqual(['touch', 'grow', 'widen', 'speed', 'stop']);
+  it('has five steps: push, stop, scoop, grab, turn', () => {
+    expect(STEPS.map(s => s.id)).toEqual(['push', 'stop', 'scoop', 'grab', 'turn']);
   });
 
   it('advances only when the user does each step', () => {
     const w = new Walkthrough();
     run(w, {}, 5);
-    expect(w.step?.id).toBe('touch');
-    run(w, { pushedOut: true, swiping: true }, 2); // not a push in
-    expect(w.step?.id).toBe('touch');
-    run(w, { pushedIn: true }, 1);
-    expect(w.step?.id).toBe('grow');
-    run(w, { pushedIn: true, heightDelta: 0 }, 2); // touching, but the form is not growing
-    expect(w.step?.id).toBe('grow');
-    run(w, { pushedIn: true, heightDelta: 0.1 }, 1);
-    expect(w.step?.id).toBe('widen');
-    run(w, { pushedOut: true }, 1);
-    expect(w.step?.id).toBe('speed');
-    run(w, { swiping: true }, 0.5);
+    expect(w.step?.id).toBe('push');
+    run(w, { scooping: true, swiping: true }, 2); // not a push
+    expect(w.step?.id).toBe('push');
+    run(w, { pushing: true }, 1);
     expect(w.step?.id).toBe('stop');
-    run(w, {}, 2); // still running
+    run(w, { pushing: true }, 2); // still spinning
     expect(w.step?.id).toBe('stop');
-    run(w, { paused: true }, 2); // stopped: half way
-    expect(w.step?.id).toBe('stop');
-    expect(w.fraction).toBe(0.5);
-    run(w, { paused: false }, 0.1); // started again
+    run(w, { paused: true }, 0.5);
+    expect(w.step?.id).toBe('scoop');
+    run(w, { paused: true, scooping: true }, 1);
+    expect(w.step?.id).toBe('grab');
+    run(w, { paused: true, grabbing: true }, 1);
+    expect(w.step?.id).toBe('turn');
+    run(w, { paused: true, swiping: true }, 0.5);
     expect(w.done).toBe(true);
     expect(w.step).toBeNull();
+  });
+
+  it('shows progress through a step', () => {
+    const w = new Walkthrough();
+    run(w, { pushing: true }, 0.25);
+    expect(w.fraction).toBeCloseTo(0.5, 1);
   });
 
   it('can be skipped', () => {
@@ -43,12 +44,6 @@ describe('walkthrough', () => {
     w.skip();
     expect(w.done).toBe(true);
     expect(w.update(idle, 1)).toBe(false);
-  });
-
-  it('the widen step matches the form: reach inside a vessel, pinch a solid', () => {
-    const widen = STEPS.find(s => s.id === 'widen')!;
-    expect(widen.text(true)).toContain('opening');
-    expect(widen.text(false)).toContain('Pinch');
   });
 });
 
