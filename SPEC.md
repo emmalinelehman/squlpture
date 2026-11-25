@@ -1,8 +1,40 @@
 # squlpture: spec
 
-A web app where you shape a 3D form with your hands in front of your webcam, then export it as an STL for 3D printing. The camera feed fills the screen like a mirror and the form floats in front of you, spinning on a turntable you control with a hand gesture.
+A web app where you shape a 3D form with your hands in front of your webcam, then export it as an STL for 3D printing. The camera feed fills the screen like a mirror and the form floats in front of you, spinning on a wheel. You sculpt it as free-form clay and draw lines and ribbons in the air around it.
 
 Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the air, painting spins around the body). We take the overlay-on-camera presentation, the spin, and ribbons and lines drawn in the air around a spinning form from it. We do not take the ink splatter look.
+
+---
+
+## 0. Status (2026-11-25)
+
+Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm test` passes (232 tests), `npm run build` passes.
+
+**Done on this branch**
+- Free-form clay replaces the round wheel model (approved 2026-11-24): density grid, marching-tetrahedra surface, push, scoop, grab and palm tools in the clay's spinning frame. A push displaces clay instead of deleting it; thin walls bend instead of tearing; hands first seen inside the form leave no mark.
+- Spin only from the keyboard (Space, arrows) and the Settings panel (`S`); swipe and two-fist gestures removed. A Stopped badge shows while stopped.
+- Look: semi-transparent rose resin by default, soft highlights; form at chest height; tracked hands drawn over the form; compact Look panel.
+- **Air drawing** (draw mode rebuilt, section 4.5): lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke, which strokes print and why, snap to surface, and an export that merges form and strokes into one watertight solid (section 6, item 9). Tested in `tests/airStroke.test.ts` and `tests/solid.test.ts`; smoke-tested in a CPU-rendered browser with the mouse.
+- GPU safety (section 5): the graphics card reset in the app on the Intel Iris Plus Mac. While the camera runs, resolution and frame rate follow how well frames keep up (1x at 60 fps to start, at most 1.25x, down to 30 fps); cheap materials; the hand overlay draws only over the hands. Safe graphics (1x, 30 fps, hand tracking on the CPU) turns on by itself after a reset and stays on until turned off in Settings.
+
+**Next: air drawing, ribbons first**
+1. Emmaline's hands-on test of draw mode with a real hand (test script in the last session's notes: wrap a ring, a ribbon band, a handle with the wheel stopped, a loose stroke and Snap, a too-thin stroke, undo, export, frame time).
+2. Open the exported form-plus-strokes STL in Bambu Studio or PrusaSlicer and in Lychee or Chitubox: one part, no repair warnings.
+3. Tune from what she finds: ribbon width and orientation, pinch start and end (pen bridging, `PEN_BRIDGE_MS`), smoothing, the live preview's look.
+4. Then likely: depth for strokes (a webcam can't see it; hand size as depth is an idea), tapering ribbon ends, ribbon width on the Draw bar instead of only in tuning.
+
+**Open issues**
+- Frame time and tracking rate are not measured on the real GPU since the graphics changes. Ask for the debug overlay numbers (`?debug`) with Safe graphics on and off before raising any camera-on default.
+- Never run a GPU-accelerated headless browser on this Mac: three machine hangs on 2026-11-24 came from one running next to her Chrome. A local Claude Code hook blocks it; CPU-only (SwiftShader) runs are allowed.
+- At 1x with the camera on, edges may look more jagged than at 1.5x (she asked for smooth edges earlier). The governor's 1.25x step is the compromise.
+- Hand tracking on the CPU (safe graphics) may run at a lower rate; not measured.
+- Strokes are drawn on the camera-facing plane through the axis only (no depth).
+- Strokes below the bed are cut flat in the export but drawn round on screen. Display caps on strokes are approximate; the export solid is exact.
+- A stroke left loose by later sculpting (its anchor carved away) turns invalid quietly, re-checked a few times a second; there is no message beyond the stroke note.
+- Exports with thin strokes are large (about 420k triangles, ~20 MB STL for a ring at 1.2 mm) and take about 1 s in the worker.
+- Sections 6.2 wall and overhang checks were for the round model; the clay checks are watertight, fits, flat base and strokes. Overhang shows only as the display tint.
+- `prompts/04-real-pottery-and-looks.md` (matcap looks, pottery techniques, shape model v2) was written before the move to free-form clay and air drawing. Not started; ask Emmaline which parts still apply.
+- Phase 0's Vercel deploy and Phase 6's README demo are still open. Printer models are still TBD (section 11).
 
 ---
 
@@ -10,172 +42,171 @@ Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the a
 
 | Topic | Decision |
 |---|---|
-| Main mode | **Clay wheel**: start from a lump, press, pull and smooth it while it spins |
+| Main mode | **Free-form clay** (2026-11-24, replaces the round clay wheel): the form spins and a touch shapes a ring; stopped, a touch shapes only the spot under the fingers. Curled fingers scoop clay out, a pinch pulls it. Printability warns, never blocks |
 | Second mode | **Air drawing** (2026-11-25, replaces silhouette drawing): pinch and draw lines and ribbons in the air around the form, recorded in its spinning frame so drawing while it spins wraps them round it. They print merged with the form |
-| Look | Shiny or semi-translucent material, no clay brown, no ink splatter. Default preset: frosted resin |
-| Display | Mirrored webcam feed full screen, form rendered on top. No studio background |
+| Spin control | Keyboard (Space, arrows) and the Settings panel only. Hands never change the spin: sculpting movements kept doing it by accident |
+| Look | Shiny or semi-translucent material, no clay brown, no ink splatter. Default: semi-transparent rose resin |
+| Display | Mirrored webcam feed full screen, form rendered on top. No studio background, no backdrop dimming options |
 | UI | Minimal. Nothing covers the form or the user's hands |
 | Platform | Browser app, deployed on Vercel. Not TouchDesigner (needs a shareable link and a code workflow) |
 | Default printer | UMSI makerspace filament printer (model TBD, see section 11) |
 | Second printer | A resin printer at home, used to test the export |
 | Privacy | Hand tracking runs in the browser. Camera frames never leave the device |
+| Graphics | Must stay safe on an Intel Iris Plus Mac with hand tracking on: the app lowers its own resolution and frame rate rather than saturate the GPU |
 
 ## 2. Stack
 
 - Vite + TypeScript, plain Three.js (no React unless a later phase needs it)
-- MediaPipe Tasks Vision `HandLandmarker` (in-browser, GPU delegate)
+- MediaPipe Tasks Vision `HandLandmarker` (in-browser; GPU delegate, CPU in safe graphics or as fallback)
 - Vitest for unit tests
 - Deployed on Vercel (camera access needs HTTPS, which Vercel provides)
 
 ## 3. Architecture
 
-Keep the shape logic pure and separate from rendering. The renderer, the exporter, the tests and save files all read the same shape data.
+Keep the shape logic pure and separate from rendering. The renderer, the exporter, the tests and save files all read the same data: the clay and the strokes.
 
 ```
 src/
-  geometry/   pure TS, no Three.js imports. Profile model, sculpt ops, outline, revolve, STL, checks
+  geometry/   pure TS, no Three.js imports. Clay grid, isosurface, sculpt tools, air strokes,
+              print solid, STL, checks, project packing (plus the old revolve exporter)
   tracking/   webcam + HandLandmarker, landmark smoothing
-  gestures/   gesture classifier with hysteresis, hand roles, spin physics
-  render/     Three.js scene, materials, display mesh, cursor, video background
-  ui/         dock, onboarding, readouts, warnings
-  app/        state, undo/redo, save/load, record mode
-tests/        geometry and export tests
-reference/    stl-export-reference.mjs (tested exporter to port), material-test.html
+  gestures/   pose classifier with hysteresis, hand contacts, pen, spin
+  render/     Three.js scene, materials, clay and stroke display meshes, hand overlay, cursor,
+              video background, frame budget and graphics governor
+  ui/         dock, panels (export, look, settings, tuning), onboarding, debug overlay
+  app/        state, undo/redo, save/load, record mode, export worker
+tests/        geometry, export, gesture and app-logic tests
+reference/    stl-export-reference.mjs, material-test.html
 ```
 
-### Shape model
+### Data model
 
 ```ts
-type Shape = {
-  heightMm: number          // 20..printer max, default 100
-  radii: number[]           // outer radius in mm at evenly spaced heights, base to rim, ~200 rows
-  wallMm: number            // default from printer profile
-  floorMm: number           // default 2.5
-  mode: 'hollow' | 'solid'
+type Clay = {               // src/geometry/clay.ts
+  nx: number; ny: number; nz: number   // 81 x 102 x 81 samples
+  cell: number              // 2 mm
+  data: Uint8Array          // density 0 (air) .. 255 (clay); the surface is at 127.5
+}
+type AirStroke = {          // src/geometry/airStroke.ts
+  kind: 'line' | 'ribbon'
+  thicknessMm: number       // a line's diameter, a ribbon's thickness
+  widthMm: number           // a ribbon's width (a line's equals its thickness)
+  points: Float64Array      // centerline in the clay frame, about 1 mm apart
 }
 ```
 
-Everything is in millimeters. Internal axes are Y-up (Three.js). Only the STL writer converts to Z-up.
+Everything is in millimeters. Internal axes are Y-up (Three.js), the spin axis at x = z = 0, the bed at y = 0. Only the STL writer converts to Z-up. Presets (lump, cup, bowl, vase, bud vase) are round profiles (`Shape`) filled into the clay grid.
 
 ## 4. Interaction
 
 ### 4.1 Camera overlay
 
-- Webcam fills the window, mirrored. Use it as the Three.js scene background (VideoTexture) so translucent materials refract the user behind the form.
-- The form sits centered at about chest height. The 3D camera is fixed while shaping so hand-to-clay mapping stays stable.
-- One control to dim or blur the feed (off, low, high) so the form reads against a busy room.
+- Webcam fills the window, mirrored, as the Three.js scene background (VideoTexture).
+- The form sits at about chest height. The 3D camera is fixed while shaping so hand-to-clay mapping stays stable.
+- Tracked hands are drawn again over the form (a soft mask from the landmarks), since a hand touching the form is between it and the camera.
 - If the camera is off or denied: plain dark backdrop and mouse controls.
 
-### 4.2 Hand roles
+### 4.2 Contacts
 
-- Default: **left hand spins, right hand shapes**. A setting swaps them.
-- MediaPipe handedness labels assume an unmirrored image. Verify which label maps to the user's actual left hand in the mirrored view and write a test for the mapping.
+Every tracked fingertip is a contact; there are no hand roles. Each contact is a small sphere on the vertical plane through the spin axis that faces the camera (a ray from the 3D camera through the mirrored screen point).
 
-### 4.3 Gestures
-
-| Gesture | Hand | Action |
+| Pose | Contacts | Effect on the clay |
 |---|---|---|
-| Open palm swipe left/right | Spin hand | Spins the turntable with momentum and friction, like a lazy Susan |
-| Fist | Spin hand | Brakes to a stop |
-| Point (index extended) | Shape hand | Press: wall moves in to the fingertip where it crosses the outline |
-| Pinch (thumb + index) | Shape hand | Grab: wall follows the pinch in or out |
-| Pinch above or at the rim | Shape hand | Raise or lower the height |
-| Open palm | Shape hand | Smooth the profile near the hand's height |
-| Fist or hand down | Shape hand | Rest. No effect |
+| Extended fingertips, thumb | push | The clay can't be where the finger is; displaced clay bulges up around the dent (Keep volume) |
+| Whole hand curled (fist) | scoop, at each finger's tip and middle joint | Clay inside the finger is carried away; reaching into the top digs a bowl |
+| Pinch | grab, between thumb and index | Clay near the pinch moves with it, in or out |
+| Open hand | palm, a big soft push | Flattens and smooths |
 
-Classifier rules:
-- Pinch ratio = distance(thumb tip, index tip) / distance(wrist, middle MCP). Start pinch below 0.30, end above 0.42 (hysteresis so it doesn't flicker).
-- A gesture must hold for about 120 ms before it takes effect.
-- Smooth landmark positions (One Euro filter or exponential smoothing) before anything else uses them.
+Classifier rules: pinch ratio = distance(thumb tip, index tip) / distance(wrist, middle MCP), with hysteresis; a pose must hold about 120 ms; landmarks are smoothed (One Euro filter) first.
 
-### 4.4 Shaping rules
+### 4.3 Shaping rules
 
-- Map the fingertip by casting a ray from the 3D camera through its (mirrored) screen position onto the vertical plane through the spin axis that faces the camera. Horizontal distance to the axis = target radius, height = target row.
-- **The form only changes while it spins**, and shaping speed scales with spin speed. This matches pottery and hides tracking noise.
-- Changes ease toward the target with a smooth falloff over neighboring rows (gaussian, width about 6% of height), never snapping.
-- Clamp radius: minimum = minOpening / 2 + wall (hollow mode), maximum = half the printer bed's smaller side.
-- Undo snapshot is taken when a shaping gesture starts, not every frame.
+- Tools act on the clay in its own spinning frame: a still finger against a spinning form cuts a full ring over one turn; against a stopped form it shapes one spot. Fast spins are sub-stepped.
+- A contact first seen deep inside the clay (a hand passing in front) is ignored until it has been outside.
+- Gentle: one pass makes a small change, repeated passes build it up. A wall never thins below its minimum or tears.
+- A touch session (until 400 ms without a change) is one undo step.
+
+### 4.4 Spin
+
+Space stops and starts; with the wheel running, ← and → change the speed; stopped, they turn the form by 15°. The Settings panel has the speed slider. Hands never change the spin.
 
 ### 4.5 Air drawing
 
-- Draw mode (`D`): pinch to draw, release to finish (the mouse: drag). Each frame the pen's point on the axis plane is recorded in the clay's spinning frame, `(x cos a, y, x sin a)`, so a still pen against a spinning form draws a ring. The path is resampled to 1 mm and smoothed (tuning: Stroke smoothing).
-- Two pens on the Draw bar: **Line** (round) and **Ribbon** (a flat band with rounded edges whose broad face looks toward the spin axis: a ring is a band, a vertical stroke faces out). Thickness is the thin dimension, 0.6 to 12 mm (`[` `]`); `B` switches pen. Ribbon width is a tuning value.
+- Draw mode (`D`): pinch to draw, release to finish (the mouse: drag). Each frame the pen's point on the axis plane is recorded in the clay's spinning frame, `(x cos a, y, x sin a)`, so a still pen against a spinning form draws a ring. The pen eases toward the tracked hand, and the path is resampled to 1 mm and smoothed (tuning: Stroke smoothing).
+- Two pens on the Draw bar: **Line** (round) and **Ribbon** (a flat band with rounded edges whose broad face looks toward the spin axis: a ring is a band, a vertical stroke faces out). Thickness is the thin dimension, 0.6 to 12 mm (`[` `]`); `B` switches pen. Ribbon width is a tuning value (default 12 mm). The cursor is as wide as the stroke.
 - The stroke shows live while drawn: red and pulsing until it reaches the form.
 - **A stroke prints only if** it is at least the printer's minimum wall thick, and reaches at least 0.4 mm into the form or into another stroke that prints. Strokes that don't print stay, striped red, with the reason in a note ("Too thin to print: 0.8 mm, needs at least 1.2 mm", "Not touching the form", "Only touches strokes that don't reach the form"). For a loose stroke the note offers **Snap to surface** (`N`): the nearer end bends onto the nearest surface (the form or a stroke that prints), fading out along the stroke.
-- Each stroke and each snap is one undo step. Loading a preset or Reset clears the strokes (undoable).
+- Each stroke and each snap is one undo step. Loading a preset or Reset clears the strokes (undoable). Sculpting is off in draw mode.
 - A webcam can't see depth: strokes are drawn on the plane through the axis that faces the camera. Spin the form to wrap round it, stop it to draw flat shapes like a handle.
 
-### 4.6 Mouse fallback
+### 4.6 Mouse and keyboard
 
-Drag = press, Shift+drag = pull, Alt+drag = smooth, drag at the rim = height, arrow keys or a slider = spin. Needed for users without a camera and for faster debugging.
+Drag = push, Shift+drag = grab, Alt+drag = scoop; in draw mode a drag draws. Space and arrows spin. `E` export, `L` look, `S` settings, `C` camera, `R` reset, `V` record, Shift+T tuning, Cmd/Ctrl+Z undo.
 
 ### 4.7 Onboarding
 
-First run only (remembered locally): camera permission, "hand detected" indicator, low-light warning, then a 4-step gesture walkthrough the user completes by doing each gesture. Skippable.
+First run only (remembered locally): camera permission, hand-detected indicator, low-light warning, then a walkthrough completed by doing each step: push, stop the wheel, scoop, pinch and pull, turn it. Skippable. Draw mode is not in the walkthrough yet.
 
 ## 5. Look and rendering
 
-- Material presets, ported from `reference/material-test.html`: **Frosted resin** (default), **Clear PETG**, **Silk**, **Glazed**, each with six tints. Presets are named after real print materials so the preview roughly matches the print.
-- Turntable plate under the form. Soft rim light so the outline reads against video.
-- Display mesh: about 128 segments, rebuilt only when the shape changes.
-- Cursor: small glowing dot at the shaping fingertip, color by gesture. Small text label for the current gesture in a corner.
+- Material presets, ported from `reference/material-test.html`: **Frosted resin** (default, rose tint), **Clear PETG**, **Silk**, **Glazed**, each with six tints. With the camera on (and in the fallbacks) each uses a cheap variant: no transmission, clearcoat, sheen, anisotropy or iridescence.
+- The clay is drawn front faces only, with a depth pre-pass, so see-through materials show only the nearest surface. Display mesh in 16-cell blocks; a touch rebuilds only the blocks it changed, about 30 times a second.
+- Strokes that print use the form's material; strokes that don't are striped red and pulse (still with reduced motion).
+- Cursor: glowing dots at fingertip contacts, bright while shaping; in draw mode the pen dot.
 - Overhang preview: optional red tint on surfaces steeper than the printer profile allows.
-- Performance: target 60 fps rendering, hand tracking about 30 Hz. If frame time stays over 25 ms for 2 seconds, switch to a non-transmission version of the material and say so in a small notice.
+- **GPU budget.** Hand tracking and rendering share the GPU, and on the Intel Iris Plus Mac saturating it reset the graphics card (and, with a second GPU browser, hung the machine). While the camera runs, `GraphicsGovernor` (`src/render/frameBudget.ts`) sets resolution and frame rate from how late frames arrive: 1x at 60 fps to start, 1.25x after 4 s on time, down a level after half a second late (to 30 fps at the bottom), never back up past a level that overloaded. The hand overlay draws only over the hands' box. With the camera off, the full materials render at up to 1.5x, and if frames stay over 25 ms for 2 s the app switches to the cheap materials at 1x and says so.
+- **Safe graphics** (Settings): 1x, 30 fps, hand tracking on the CPU. Turns on by itself when the WebGL context is lost and stays on until turned off. "Full graphics with the camera on" is the opposite, opt-in.
 
 ## 6. Export (STL)
 
-`reference/stl-export-reference.mjs` implements and tests these rules. Port it to `src/geometry/` first.
+The rules below were first written for the round model (`reference/stl-export-reference.mjs`, ported to `src/geometry/export.ts`, still tested). The app now exports the clay and strokes through `src/geometry/solid.ts` (item 9).
 
-1. **Separate export mesh.** Never export the display mesh. Rebuild from the shape at higher detail: 256 segments, rows resampled with a smooth spline.
-2. **Closed outline**: base center, outer wall up, rim, inner wall down, floor, back to the axis. Solid mode skips the inner wall.
-3. **Watertight**: seam vertices shared (index wraps at 360 degrees), axis points merged to one vertex, consistent winding, flip if signed volume is negative.
-4. **Wall thickness measured at right angles to the surface**: horizontal offset = wall x sqrt(1 + slope^2). Inner radius never below minOpening / 2, so the vessel can't seal itself.
+1. **Separate export mesh.** Never export the display mesh. Rebuild from the clay and stroke data.
+2. **Closed outline** (round model): base center, outer wall up, rim, inner wall down, floor, back to the axis. Solid mode skips the inner wall.
+3. **Watertight**: each directed edge once and its reverse once, consistent winding, positive signed volume. A failed watertight check blocks the download (it would be a bug).
+4. **Wall thickness measured at right angles to the surface** (round model): horizontal offset = wall x sqrt(1 + slope^2). Inner radius never below minOpening / 2.
 5. **Z-up for slicers**: convert (x, y, z) to (x, -z, y). This is a rotation. Swapping Y and Z would mirror the model and flip every normal.
-6. **Binary STL**, units mm, file name `squlpture-YYYY-MM-DD-HHmm.stl`.
-7. **Never export a closed hollow shape.** Hollow always means open at the top (resin would trap liquid inside).
-8. Later: 3MF export (Bambu and Prusa prefer it), and a project file (section 7).
-9. **Air strokes merge with the form into one solid** (`src/geometry/solid.ts`). Both are signed distance fields: the clay's from its density grid, each stroke's exact. The union (the larger value), cut flat at the bed, is sampled on a fine lattice and meshed with marching tetrahedra, so it is closed and never self-intersecting by construction, whatever the strokes overlap. Only blocks near the surface are filled. The lattice is 1 mm, finer for thin strokes (thinnest / 1.8, down to 0.5 mm) so a stroke at the printer minimum stays one piece. Strokes that don't print are left out.
+6. **Binary STL**, units mm, file name `squlpture-YYYY-MM-DD-HHmm.stl`. Built in a worker.
+7. **Never export a closed hollow shape** (round model). Hollow always means open at the top (resin would trap liquid inside).
+8. Later: 3MF export (Bambu and Prusa prefer it).
+9. **The form and the air strokes merge into one solid** (`src/geometry/solid.ts`). Both are signed distance fields: the clay's from its density grid, each stroke's exact. The union (the larger value), cut flat at the bed, is sampled on a fine lattice and meshed with marching tetrahedra, so it is closed and never self-intersecting by construction, whatever the strokes overlap. Only blocks near the surface are filled; no two vertices share a position. The lattice is 1 mm, finer for thin strokes (thinnest / 1.8, down to 0.5 mm) so a stroke at the printer minimum stays one piece. Strokes that don't print are left out.
 
 ### 6.1 Printer profiles
 
 | Setting | Filament (default) | Resin |
 |---|---|---|
-| Default mode | Solid (for slicer vase/spiral mode) | Hollow, open top |
-| Wall | 2.0 mm (min 1.2) | 1.6 mm (min 1.0) |
+| Wall | 2.0 mm (min 1.2; also the minimum stroke thickness) | 1.6 mm (min 1.0) |
 | Floor | 2.5 mm | 2.0 mm |
 | Min opening | 8 mm | 8 mm |
 | Overhang warning | over 45 degrees | off (slicer adds supports) |
 | Build volume | makerspace printer, TBD (placeholder 250 x 250 x 250 mm) | home printer, TBD (placeholder 120 x 68 x 150 mm) |
 | Density for weight estimate | 1.24 g/cm3 (PLA) | 1.10 g/cm3 |
 
-Profiles live in one config file so real printer numbers drop in later.
+Profiles live in `src/geometry/printers.ts` so real printer numbers drop in later.
 
 ### 6.2 Checks before download
 
-Shown in a small export panel, each as pass or warning (warnings don't block):
+Shown in the export panel, each as pass or warning (warnings don't block):
 - Watertight (must pass; if it fails, it's a bug)
-- Wall at or above the profile minimum everywhere
-- Overhang within limit (filament only)
-- Fits the build volume
+- Fits the build volume (form and printing strokes; the form may be turned on the bed)
 - Flat base on the bed
 - Strokes join the form (a warning lists the strokes left out and why)
-- Readout: height, max width, wall, volume, estimated grams
+- Readout: height, max width, volume, estimated grams (stroke overlaps with the form counted twice: a slight overestimate)
 
 ### 6.3 Tests (Vitest)
 
-- Every export is watertight (each directed edge appears once and its reverse once)
-- Signed volume is positive; outer wall normals point away from the axis
-- Bounding box: base at z = 0, height matches `heightMm`
-- Hollow mode: inner radius never below minOpening / 2; wall thickness along the normal within 5% of `wallMm` on a sloped test profile
-- Z-up conversion keeps winding (normals still outward after conversion)
+- Round model exports (`tests/export.test.ts`, `tests/export-mesh.test.ts`): watertight, positive volume, outward normals, base at z = 0, hollow walls, Z-up keeps winding, byte-exact against the reference exporter
+- Clay (`tests/clay.test.ts`): each tool, ring when spinning vs spot when stopped, displacement, thin walls bend, passing hands, mesh watertight after random sessions
+- Air strokes (`tests/airStroke.test.ts`): recording in the spinning frame, solids, which strokes print, preview agrees with the full check, snapping
 - Form plus strokes (`tests/solid.test.ts`): watertight, one piece, no two vertices sharing a position, nothing under the bed, for rings, lines, handles, self-crossing strokes, strokes at the printer minimum, strokes beyond the clay grid and random sessions
+- Graphics governor (`tests/frameBudget.test.ts`)
 
 ## 7. Saving, undo, sharing
 
-- Undo/redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z), reset, starting presets: cup, bowl, vase, bud vase.
-- **Save project**: downloads a small `.squlpture.json` with the shape and settings. Open project loads it back. STL can't be edited back into the app.
+- Undo/redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) steps through the clay and the strokes together: a touch session, a stroke, a snap, a preset. About 40 steps. Reset, starting presets: lump, cup, bowl, vase, bud vase.
+- **Save project**: downloads a `.squlpture.json` (version 3: run-length packed clay, strokes, settings). Version 2 (clay, no strokes) and version 1 (round shape) files still open. STL can't be edited back into the app.
 - Last session autosaves to localStorage (with try/catch).
-- **Record mode**: hides all UI and records camera + form as a video (MediaRecorder on a composited canvas). This makes the portfolio demo clip.
+- **Record mode**: hides all UI and records camera + form as a video (MediaRecorder on the canvas). This makes the portfolio demo clip.
 
 ## 8. Accessibility and trust
 
@@ -193,40 +224,31 @@ Each phase ends with something that runs. Commit after each task.
 - [ ] Deploy an empty page to Vercel
 - **Done when**: tests pass and the deployed page loads
 
-### Phase 1: Clay wheel with the mouse, plus export
-- [x] Shape model, presets, display mesh from the shape
-- [x] Turntable spin (slider + arrow keys), shaping only while spinning
-- [x] Mouse tools: press, pull, smooth, height
-- [x] Undo/redo, reset
-- [x] Printer profiles, export panel with checks and readouts, STL download
-- **Done when**: an STL made in the app opens in Lychee or Chitubox (resin) and in Bambu Studio or PrusaSlicer with no repair warnings, at the right size
+### Phase 1: Clay wheel with the mouse, plus export (round model; superseded by Phase 7)
+- [x] Shape model, presets, display mesh, spin, mouse tools, undo/redo, printer profiles, export panel, STL download
 
 ### Phase 2: Camera and hand tracking
 - [x] Mirrored webcam as scene background, permission and denied states
 - [x] HandLandmarker, landmark smoothing, hand-detected indicator
 - [x] Fingertip cursor mapped onto the axis plane
-- [x] Dim/blur control
 - **Done when**: the cursor follows the fingertip on the form without visible lag or jitter at rest
 
-### Phase 3: Gestures
-- [x] Classifier with hysteresis and hold time; on-screen gesture label
-- [x] Hand roles and the swap setting
-- [x] Spin gesture with momentum, fist to brake
-- [x] Press, pull, height, smooth, rest
-- [x] Onboarding walkthrough
-- **Done when**: a first-time user can make a cup with hands only, without reading instructions outside the app
+### Phase 3: Gestures (round model; superseded by Phase 7)
+- [x] Classifier with hysteresis and hold time, onboarding walkthrough
 
 ### Phase 4: Air drawing (rebuilt 2026-11-25; silhouette drawing removed)
 - [x] Lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke
 - [x] Which strokes print, with the reason; snap a loose end to the nearest surface
 - [x] Export merges the form and every stroke that prints into one watertight solid, with tests
 - [ ] Hands-on test with a real hand and a slicer
+- [ ] Draw mode in the walkthrough
 - **Done when**: a ribbon wrapped round a spinning form and a handle drawn with it stopped export as one solid that opens in a slicer with no repair
 
 ### Phase 5: Look and polish
 - [x] Material presets and tints from the material test; video refraction through translucent presets
-- [x] Overhang tint, performance fallback
+- [x] Overhang tint, performance fallback, graphics governor, safe graphics
 - [x] Save/open project, autosave
+- [ ] Frame time measured on the Intel Iris Plus Mac with tracking on (target: under 20 ms)
 - **Done when**: it looks finished at 1280 x 720 and on a 13-inch laptop screen
 
 ### Phase 6: Portfolio
@@ -234,18 +256,27 @@ Each phase ends with something that runs. Commit after each task.
 - [ ] README with a short demo GIF and a photo of a real print
 - [x] Privacy line, accessibility pass (keyboard, focus, reduced motion)
 
+### Phase 7: Free-form clay (2026-11-24)
+- [x] Clay core: density grid, marching tetrahedra, tools in the spinning frame, tests
+- [x] In the app: sculpt with hands and mouse, chunked display, undo per touch session
+- [x] Export and saving from the clay, project version 2
+- [x] Pushes displace clay, gentler, passing hands ignored
+- [ ] Emmaline's hands-on test of the latest shaping fixes
+- **Done when**: she can dent one side with the wheel stopped, scoop a bowl, pull a spout and cut a ring, and it feels like sculpting
+
 ### Stretch
 - 3MF export
-- Hands drawn in front of the form (MediaPipe segmentation)
+- Depth for air strokes
 - Form follows the user's position using face or shoulder tracking
 - "Describe a pot" text prompt that generates a starting profile with AI
 
 ## 10. Out of scope for now
 
-Accounts, a gallery, mobile layout, multiplayer, sound, non-round (asymmetric) sculpting.
+Accounts, a gallery, mobile layout, multiplayer, sound.
 
 ## 11. Open questions
 
 - Makerspace printer model and build volume (fill in the filament profile)
 - Home resin printer model and build volume (fill in the resin profile)
 - Final app name (repo is `squlpture`)
+- Which parts of `prompts/04-real-pottery-and-looks.md` still apply after the move to free-form clay
