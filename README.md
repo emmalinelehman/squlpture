@@ -36,13 +36,15 @@ By default the left hand spins and the right hand shapes. The swap button (or `X
 
 The form only changes while it spins, and faster spin shapes faster.
 
-**Spin drawing**: choose Draw (`D`), pinch, and sketch one side of a silhouette in the air. When you let go it becomes the form, and you refine it as clay.
+**Air drawing**: choose Draw (`D`), then pinch and draw lines or ribbons in the air around the form. While it spins, a stroke wraps round it. Strokes must touch the form (or another stroke that does) and be at least the printer's minimum thickness; those that don't are striped red with the reason, and `N` snaps a loose one onto the nearest surface. The export merges the form and the strokes into one solid.
 
 ## Mouse and keyboard
 
 | Action | Input |
 |---|---|
-| Press / Pull / Smooth / Height / Draw | `P` `G` `S` `H` `D`, then drag on the form |
+| Draw mode, then drag to draw | `D` |
+| Line or ribbon, thinner, thicker (draw mode) | `B`, `[`, `]` |
+| Snap a loose stroke to the surface | `N` |
 | Pull, smooth without switching tools | Shift+drag, Alt+drag |
 | Height | Drag from the rim |
 | Spin faster, slower, stop | `→` `←` Space, or the slider |
@@ -81,7 +83,7 @@ Your camera stays on your device. Hand tracking (MediaPipe HandLandmarker) runs 
 
 ```
 src/
-  geometry/   pure TypeScript, no Three.js: shape model, sculpt ops, stroke to profile, export mesh, STL, checks
+  geometry/   pure TypeScript, no Three.js: clay grid, sculpt tools, air strokes, print solid, STL, checks
   tracking/   webcam, HandLandmarker, landmark smoothing, low-light check
   gestures/   pose and gesture classifier, hand roles, swipe and turntable physics
   render/     Three.js scene, materials, display mesh, video backdrop

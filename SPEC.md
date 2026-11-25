@@ -2,7 +2,7 @@
 
 A web app where you shape a 3D form with your hands in front of your webcam, then export it as an STL for 3D printing. The camera feed fills the screen like a mirror and the form floats in front of you, spinning on a turntable you control with a hand gesture.
 
-Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the air, painting spins around the body). We take the overlay-on-camera presentation and the spin gesture from it. We do not take the ink splatter look.
+Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the air, painting spins around the body). We take the overlay-on-camera presentation, the spin, and ribbons and lines drawn in the air around a spinning form from it. We do not take the ink splatter look.
 
 ---
 
@@ -11,8 +11,7 @@ Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the a
 | Topic | Decision |
 |---|---|
 | Main mode | **Clay wheel**: start from a lump, press, pull and smooth it while it spins |
-| Second mode | **Spin drawing**: sketch a silhouette in the air, it becomes a lump, then refine it as clay |
-| Stretch mode | Free 3D strokes (tubes). Not in the first build |
+| Second mode | **Air drawing** (2026-11-25, replaces silhouette drawing): pinch and draw lines and ribbons in the air around the form, recorded in its spinning frame so drawing while it spins wraps them round it. They print merged with the form |
 | Look | Shiny or semi-translucent material, no clay brown, no ink splatter. Default preset: frosted resin |
 | Display | Mirrored webcam feed full screen, form rendered on top. No studio background |
 | UI | Minimal. Nothing covers the form or the user's hands |
@@ -97,11 +96,14 @@ Classifier rules:
 - Clamp radius: minimum = minOpening / 2 + wall (hollow mode), maximum = half the printer bed's smaller side.
 - Undo snapshot is taken when a shaping gesture starts, not every frame.
 
-### 4.5 Spin drawing
+### 4.5 Air drawing
 
-- With the draw tool on, pinch to start a stroke, release to finish. Record fingertip positions on the axis plane.
-- On release: bin points by height, take the radius per bin (distance from axis), fill gaps, smooth, resample to the shape's rows. Strokes shorter than 30% of the height are ignored.
-- The result replaces the current shape (undoable), then the user refines it as clay.
+- Draw mode (`D`): pinch to draw, release to finish (the mouse: drag). Each frame the pen's point on the axis plane is recorded in the clay's spinning frame, `(x cos a, y, x sin a)`, so a still pen against a spinning form draws a ring. The path is resampled to 1 mm and smoothed (tuning: Stroke smoothing).
+- Two pens on the Draw bar: **Line** (round) and **Ribbon** (a flat band with rounded edges whose broad face looks toward the spin axis: a ring is a band, a vertical stroke faces out). Thickness is the thin dimension, 0.6 to 12 mm (`[` `]`); `B` switches pen. Ribbon width is a tuning value.
+- The stroke shows live while drawn: red and pulsing until it reaches the form.
+- **A stroke prints only if** it is at least the printer's minimum wall thick, and reaches at least 0.4 mm into the form or into another stroke that prints. Strokes that don't print stay, striped red, with the reason in a note ("Too thin to print: 0.8 mm, needs at least 1.2 mm", "Not touching the form", "Only touches strokes that don't reach the form"). For a loose stroke the note offers **Snap to surface** (`N`): the nearer end bends onto the nearest surface (the form or a stroke that prints), fading out along the stroke.
+- Each stroke and each snap is one undo step. Loading a preset or Reset clears the strokes (undoable).
+- A webcam can't see depth: strokes are drawn on the plane through the axis that faces the camera. Spin the form to wrap round it, stop it to draw flat shapes like a handle.
 
 ### 4.6 Mouse fallback
 
@@ -132,6 +134,7 @@ First run only (remembered locally): camera permission, "hand detected" indicato
 6. **Binary STL**, units mm, file name `squlpture-YYYY-MM-DD-HHmm.stl`.
 7. **Never export a closed hollow shape.** Hollow always means open at the top (resin would trap liquid inside).
 8. Later: 3MF export (Bambu and Prusa prefer it), and a project file (section 7).
+9. **Air strokes merge with the form into one solid** (`src/geometry/solid.ts`). Both are signed distance fields: the clay's from its density grid, each stroke's exact. The union (the larger value), cut flat at the bed, is sampled on a fine lattice and meshed with marching tetrahedra, so it is closed and never self-intersecting by construction, whatever the strokes overlap. Only blocks near the surface are filled. The lattice is 1 mm, finer for thin strokes (thinnest / 1.8, down to 0.5 mm) so a stroke at the printer minimum stays one piece. Strokes that don't print are left out.
 
 ### 6.1 Printer profiles
 
@@ -155,6 +158,7 @@ Shown in a small export panel, each as pass or warning (warnings don't block):
 - Overhang within limit (filament only)
 - Fits the build volume
 - Flat base on the bed
+- Strokes join the form (a warning lists the strokes left out and why)
 - Readout: height, max width, wall, volume, estimated grams
 
 ### 6.3 Tests (Vitest)
@@ -164,6 +168,7 @@ Shown in a small export panel, each as pass or warning (warnings don't block):
 - Bounding box: base at z = 0, height matches `heightMm`
 - Hollow mode: inner radius never below minOpening / 2; wall thickness along the normal within 5% of `wallMm` on a sloped test profile
 - Z-up conversion keeps winding (normals still outward after conversion)
+- Form plus strokes (`tests/solid.test.ts`): watertight, one piece, no two vertices sharing a position, nothing under the bed, for rings, lines, handles, self-crossing strokes, strokes at the printer minimum, strokes beyond the clay grid and random sessions
 
 ## 7. Saving, undo, sharing
 
@@ -211,9 +216,12 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Onboarding walkthrough
 - **Done when**: a first-time user can make a cup with hands only, without reading instructions outside the app
 
-### Phase 4: Spin drawing
-- [x] Draw tool, stroke capture, profile conversion, undo
-- **Done when**: sketching a vase silhouette gives a recognizable vase in one stroke
+### Phase 4: Air drawing (rebuilt 2026-11-25; silhouette drawing removed)
+- [x] Lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke
+- [x] Which strokes print, with the reason; snap a loose end to the nearest surface
+- [x] Export merges the form and every stroke that prints into one watertight solid, with tests
+- [ ] Hands-on test with a real hand and a slicer
+- **Done when**: a ribbon wrapped round a spinning form and a handle drawn with it stopped export as one solid that opens in a slicer with no repair
 
 ### Phase 5: Look and polish
 - [x] Material presets and tints from the material test; video refraction through translucent presets
@@ -227,7 +235,6 @@ Each phase ends with something that runs. Commit after each task.
 - [x] Privacy line, accessibility pass (keyboard, focus, reduced motion)
 
 ### Stretch
-- Free 3D strokes (tubes, auto base, connectivity warnings)
 - 3MF export
 - Hands drawn in front of the form (MediaPipe segmentation)
 - Form follows the user's position using face or shoulder tracking
