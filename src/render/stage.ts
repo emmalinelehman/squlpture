@@ -1,4 +1,5 @@
-// Three.js scene: fixed camera, lights, turntable plate, the form, the cursor.
+// Three.js scene: fixed camera, lights, the form, the cursor. No turntable plate: the form
+// floats in front of the camera (prompts/02 Step 2).
 // Geometry stays in mm; the form group is scaled to scene units so the material
 // numbers from reference/material-test.html carry over (a 100 mm form is 2.4 units).
 
@@ -35,8 +36,6 @@ export class Stage {
   private look: Look = DEFAULT_LOOK;
   private simple = false;
   private material = makeMaterial(DEFAULT_LOOK.material, DEFAULT_LOOK.tint);
-  private readonly plate: THREE.Group;
-  private readonly shadow: THREE.Mesh;
   private readonly cursor: THREE.Group;
   private readonly cursorMat: THREE.MeshBasicMaterial;
   private readonly glowMat: THREE.SpriteMaterial;
@@ -48,13 +47,11 @@ export class Stage {
   // camera framing, eased toward the fit unless locked (camera is fixed while shaping)
   private fit = { targetY: 1.2, distance: 7 };
   private view = { targetY: 1.2, distance: 7 };
-  private plateRadius = 1;
-  private plateRadiusGoal = 1;
   framingLocked = false;
   /** performance fallback: render at 1x CSS pixels */
   private lowRes = false;
   private reframing = false;
-  /** reduced motion (SPEC.md 8): the camera and plate jump to their new framing instead of easing */
+  /** reduced motion (SPEC.md 8): the camera jumps to its new framing instead of easing */
   reducedMotion = false;
 
   constructor(container: HTMLElement) {
@@ -78,10 +75,7 @@ export class Stage {
     rim.position.set(-3, 2.5, -5);
     this.scene.add(key, rim);
 
-    this.plate = makePlate();
-    this.shadow = makeShadow();
-    this.spin.add(this.plate);
-    this.scene.add(this.shadow, this.spin);
+    this.scene.add(this.spin);
     this.form.scale.setScalar(SCENE_SCALE);
     this.spin.add(this.form);
 
@@ -139,7 +133,6 @@ export class Stage {
       this.form.add(this.formMesh);
     }
     const maxR = Math.max(...shape.radii);
-    this.plateRadiusGoal = Math.max(maxR * 1.18, 42) * SCENE_SCALE;
     this.fitTo(shape.heightMm, maxR);
   }
 
@@ -230,54 +223,12 @@ export class Stage {
       this.view.distance += (this.fit.distance - this.view.distance) * k;
       if (Math.abs(this.fit.distance - this.view.distance) < 0.01 && Math.abs(this.fit.targetY - this.view.targetY) < 0.01) this.reframing = false;
     }
-    this.plateRadius += (this.plateRadiusGoal - this.plateRadius) * (jump ? 1 : 1 - Math.exp(-dt * 6));
-    this.plate.scale.set(this.plateRadius, 1, this.plateRadius);
-    this.shadow.scale.setScalar(this.plateRadius * 1.7);
 
     const tilt = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
     this.camera.position.set(0, this.view.targetY + Math.sin(tilt) * this.view.distance, Math.cos(tilt) * this.view.distance);
     this.camera.lookAt(0, this.view.targetY, 0);
     this.renderer.render(this.scene, this.camera);
   }
-}
-
-/** Unit-radius turntable with tick marks, so the spin is visible on a round form. */
-function makePlate(): THREE.Group {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshPhysicalMaterial({ color: 0x1b1d21, roughness: 0.5, metalness: 0.3, clearcoat: 0.3 });
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.06, 128), mat);
-  disc.position.y = -0.031;
-  g.add(disc);
-  const tickMat = new THREE.MeshBasicMaterial({ color: 0x8b919b, transparent: true, opacity: 0.55 });
-  const tickGeo = new THREE.PlaneGeometry(0.012, 0.07);
-  tickGeo.rotateX(-Math.PI / 2);
-  for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2;
-    const t = new THREE.Mesh(tickGeo, tickMat);
-    t.position.set(Math.cos(a) * 0.93, 0.0005, Math.sin(a) * 0.93);
-    t.rotation.y = -a + Math.PI / 2;
-    if (i % 6 === 0) t.scale.set(2, 1, 1.4);
-    g.add(t);
-  }
-  return g;
-}
-
-function makeShadow(): THREE.Mesh {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d')!;
-  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grd.addColorStop(0, 'rgba(0,0,0,.55)');
-  grd.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 128, 128);
-  const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }),
-  );
-  m.rotation.x = -Math.PI / 2;
-  m.position.y = -0.064;
-  return m;
 }
 
 function glowTexture(): THREE.Texture {

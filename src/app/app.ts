@@ -9,7 +9,8 @@ import {
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
 import { sideFor } from '../gestures/roles';
 import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
-import { RPM, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, type Spin } from '../gestures/spin';
+import { motorRpm, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, togglePause, type Spin } from '../gestures/spin';
+import { FistHold } from '../gestures/fistHold';
 import { BACKDROP, type Stage } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
@@ -43,7 +44,7 @@ export class App {
   shape: Shape;
   /** reduced motion (SPEC.md 8): slower idle spin, no decorative motion */
   reducedMotion = resolveReducedMotion(readJson('squlpture.reducedMotion'), matchMedia('(prefers-reduced-motion: reduce)').matches);
-  spin: Spin = newSpin(idleRpm(this.reducedMotion));
+  spin: Spin;
   tool: Tool = 'press';
 
   private drag: { tool: Tool; point: AxisPoint; pointerId: number } | null = null;
@@ -78,6 +79,7 @@ export class App {
   /** false: left hand spins, right hand shapes (SPEC.md 4.2). true: the other way round. */
   handsSwapped = false;
   private readonly palmMotion = new PalmMotion();
+  private readonly fistHold = new FistHold();
   private readonly onboarding = new Onboarding();
   private readonly light = new LightMeter();
   /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
@@ -114,6 +116,7 @@ export class App {
       this.look = saved.look;
     }
     this.shape = saved?.shape ?? this.makePreset(this.preset);
+    this.spin = newSpin(idleRpm(this.reducedMotion, this.tuning.spinRpm));
     this.bindSpin();
     this.bindPresets();
     this.bindTools();
@@ -272,8 +275,8 @@ export class App {
   setReducedMotion(on: boolean): void {
     this.reducedMotion = on;
     try { localStorage.setItem('squlpture.reducedMotion', JSON.stringify(on)); } catch { /* not remembered */ }
-    const rpm = rpmAfterMotionChange(this.spin.motor === null ? null : this.spin.motor / RPM, on);
-    if (rpm !== null) this.setSpinRpm(rpm);
+    const rpm = rpmAfterMotionChange(motorRpm(this.spin), on, this.tuning.spinRpm);
+    if (rpm !== null && !this.spin.paused) this.setSpinRpm(rpm);
     this.applyReducedMotion();
   }
 
@@ -423,21 +426,39 @@ export class App {
     });
   }
 
+  /** Run speed from the slider or arrow keys. 0 pauses (the run speed is kept). */
   setSpinRpm(rpm: number): void {
     this.spin = setMotorRpm(this.spin, rpm);
-    this.spinInput.value = String(Math.round(rpm));
+    this.syncSpinControls();
+  }
+
+  /** Stop or start the wheel on purpose (Space, the pause button, two fists). It never
+   *  stops on its own (prompts/02 Step 2). */
+  togglePause(): void {
+    this.spin = togglePause(this.spin);
+    this.syncSpinControls();
+    this.flash(this.spin.paused ? 'Stopped. Space or two fists to start.' : 'Spinning', 1500);
+  }
+
+  private syncSpinControls(): void {
+    const pause = $<HTMLButtonElement>('pauseBtn');
+    pause.setAttribute('aria-pressed', String(this.spin.paused));
+    pause.setAttribute('aria-label', this.spin.paused ? 'Start the wheel' : 'Stop the wheel');
+    pause.title = `${this.spin.paused ? 'Start' : 'Stop'} the wheel (Space, or hold two fists)`;
+    if (document.activeElement !== this.spinInput) this.spinInput.value = String(this.spin.paused ? 0 : Math.round(motorRpm(this.spin)));
   }
 
   private bindSpin(): void {
-    this.spinInput.value = String(Math.round(rpmOf(this.spin)));
+    this.syncSpinControls();
     this.spinInput.addEventListener('input', () => this.setSpinRpm(Number(this.spinInput.value)));
+    $('pauseBtn').addEventListener('click', () => this.togglePause());
     addEventListener('keydown', e => {
-      if (isTyping(e.target)) return;
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const step = Number(this.spinInput.step) * 2;
-      const now = Number(this.spinInput.value);
-      if (e.key === 'ArrowRight') this.setSpinRpm(Math.min(Number(this.spinInput.max), now + step));
-      else if (e.key === 'ArrowLeft') this.setSpinRpm(Math.max(Number(this.spinInput.min), now - step));
-      else if (e.key === ' ') this.setSpinRpm(0);
+      const now = this.spin.paused ? 0 : Math.round(motorRpm(this.spin));
+      if (e.key === 'ArrowRight') this.setSpinRpm(Math.min(Number(this.spinInput.max), now + step) || step);
+      else if (e.key === 'ArrowLeft') this.setSpinRpm(Math.max(Number(this.spinInput.min), now - step) || -step);
+      else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) this.togglePause();
       else return;
       e.preventDefault();
     });
@@ -638,14 +659,17 @@ export class App {
     }
   }
 
-  /** Spin gesture (SPEC.md 4.3): an open palm swipe pushes the wheel, a fist brakes it. */
+  /** Spin (prompts/02 Step 2): an open palm swipe beside the form changes the speed, which
+   *  sticks; both hands in fists, held, stop or start the wheel. */
   private updateSpin(dt: number): void {
-    const hand = this.spinHand();
-    const braking = hand?.gesture === 'fist';
-    this.spin = stepSpin(swipeSpin(this.spin, this.palmMotion.vx, dt), dt, braking);
-    this.spinLabel.textContent = braking ? 'Brake' : Math.abs(this.palmMotion.vx) >= SWIPE_MIN ? 'Spin' : '';
-    // while the wheel coasts, the slider follows it
-    if (this.spin.motor === null && document.activeElement !== this.spinInput) this.spinInput.value = String(Math.round(rpmOf(this.spin)));
+    const r = this.handControl.readings;
+    const bothFists = r.left?.gesture === 'fist' && r.right?.gesture === 'fist';
+    if (this.fistHold.update(bothFists, dt)) this.togglePause();
+    const before = this.spin.motor;
+    this.spin = stepSpin(swipeSpin(this.spin, this.palmMotion.vx, dt, this.tuning.swipeGain), dt);
+    if (this.spin.motor !== before) this.syncSpinControls();
+    this.spinLabel.textContent = this.fistHold.progress > 0.15 ? (this.spin.paused ? 'Starting…' : 'Stopping…')
+      : Math.abs(this.palmMotion.vx) >= SWIPE_MIN ? 'Speed' : this.spin.paused ? 'Stopped' : '';
   }
 
   /** Index fingertip, mirrored like the display, cast onto the axis plane (SPEC.md 4.4). */
@@ -685,9 +709,9 @@ export class App {
     this.updateGestures();
     this.updateSpin(dt);
     this.stage.setSpinAngle(this.spin.angle);
-    this.spinOut.textContent = `${Math.round(rpmOf(this.spin))} rpm`;
+    this.spinOut.textContent = this.spin.paused && Math.abs(rpmOf(this.spin)) < 0.5 ? 'stopped' : `${Math.round(rpmOf(this.spin))} rpm`;
 
-    const rate = shapingRate(this.spin.velocity);
+    const rate = shapingRate(this.spin.velocity, this.tuning.fullShapingRpm);
     this.updateHandCursor(dt);
     this.updateHandAction();
     const hand = this.drag ? null : this.shapingHand();

@@ -171,3 +171,12 @@ body.reduce-motion * { transition: none !important; }
 .tune input { width: 100%; accent-color: #cfe2ff; }
 .tune output { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); white-space: nowrap; }
 .panel kbd { font: inherit; padding: 0 4px; border-radius: 4px; background: var(--on); }
+
+/* Pause button inside the spin control (prompts/02 Step 2) */
+.spin .pause { all: unset; cursor: pointer; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--ink); }
+.spin .pause:hover { background: var(--on); }
+.spin .pause:focus-visible { outline: 2px solid var(--focus); }
+.spin .pause svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.spin .pause .play { display: none; fill: currentColor; stroke: none; }
+.spin .pause[aria-pressed='true'] .play { display: inline; }
+.spin .pause[aria-pressed='true'] .bars { display: none; }

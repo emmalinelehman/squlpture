@@ -1,7 +1,7 @@
-// Spin gesture (SPEC.md 4.3): an open palm swiping sideways pushes the turntable like a lazy
-// Susan. The wheel then coasts with friction (see spin.ts). Pure.
+// Spin gesture: an open palm swiping sideways beside the form changes the wheel's speed.
+// The new speed sticks (prompts/02 Step 2): the wheel keeps running at it. Pure.
 
-import { MAX_RPM, RPM, type Spin } from './spin';
+import { MAX_RPM, MIN_RUN_RPM, RPM, type Spin } from './spin';
 
 /** Palm speed below this (view widths per second) is not a swipe. */
 export const SWIPE_MIN = 0.5;
@@ -41,11 +41,15 @@ export class PalmMotion {
 
 /** One frame of a swipe. The hand only ever adds speed in the direction it moves: a wheel
  *  already turning faster that way is left alone, and a swipe the other way slows it, then
- *  turns it back. Afterwards the wheel coasts (the motor is released). */
-export function swipeSpin(s: Spin, vx: number, dt: number): Spin {
+ *  turns it back. The motor follows, so the wheel keeps the new speed; a paused wheel starts. */
+export function swipeSpin(s: Spin, vx: number, dt: number, gain = SWIPE_GAIN): Spin {
   if (Math.abs(vx) < SWIPE_MIN) return s;
   const max = MAX_RPM * RPM;
-  const target = Math.max(-max, Math.min(max, vx * SWIPE_GAIN));
-  if ((target - s.velocity) * Math.sign(target) <= 0) return s;
-  return { ...s, velocity: target + (s.velocity - target) * Math.exp(-dt / COUPLING_TAU), motor: null };
+  const target = Math.max(-max, Math.min(max, vx * gain));
+  const current = s.paused ? 0 : s.velocity;
+  if ((target - current) * Math.sign(target) <= 0) return s;
+  const v = target + (current - target) * Math.exp(-dt / COUPLING_TAU);
+  // the run speed never drops below MIN_RUN_RPM: slowing to a stop is what pause is for
+  const dir = Math.abs(v) < 1e-9 ? Math.sign(target) : Math.sign(v);
+  return { ...s, velocity: v, motor: dir * Math.max(Math.abs(v), MIN_RUN_RPM * RPM), paused: false };
 }

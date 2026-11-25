@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RPM, newSpin, rpmOf, stepSpin, type Spin } from '../src/gestures/spin';
+import { MIN_RUN_RPM, RPM, motorRpm, newSpin, rpmOf, stepSpin, togglePause, type Spin } from '../src/gestures/spin';
 import { PalmMotion, SWIPE_GAIN, SWIPE_MIN, swipeSpin } from '../src/gestures/swipe';
 
 const DT = 1 / 60;
@@ -7,8 +7,8 @@ function push(s: Spin, vx: number, seconds: number): Spin {
   for (let i = 0, n = Math.round(seconds / DT); i < n; i++) s = stepSpin(swipeSpin(s, vx, DT), DT);
   return s;
 }
-function coast(s: Spin, seconds: number, braking = false): Spin {
-  for (let i = 0, n = Math.round(seconds / DT); i < n; i++) s = stepSpin(s, DT, braking);
+function coast(s: Spin, seconds: number): Spin {
+  for (let i = 0, n = Math.round(seconds / DT); i < n; i++) s = stepSpin(s, DT);
   return s;
 }
 
@@ -33,20 +33,29 @@ describe('palm velocity', () => {
 });
 
 describe('swipe to spin', () => {
-  it('a swipe to the right spins the wheel forward, then it coasts and stops', () => {
-    let s = push(newSpin(0), 1.25, 0.4);
-    expect(s.motor).toBeNull();
+  it('a swipe to the right speeds the wheel up, and it keeps that speed (prompts/02 Step 2)', () => {
+    const s = push(newSpin(10), 1.25, 0.4);
     expect(rpmOf(s)).toBeGreaterThan(35);
     expect(rpmOf(s)).toBeLessThanOrEqual((1.25 * SWIPE_GAIN) / RPM + 1e-9);
-    const later = coast(s, 1);
-    expect(rpmOf(later)).toBeLessThan(rpmOf(s));
-    expect(rpmOf(later)).toBeGreaterThan(10); // momentum
-    s = coast(s, 20);
-    expect(s.velocity).toBe(0);
+    const later = coast(s, 20);
+    expect(rpmOf(later)).toBeCloseTo(rpmOf(s), 6); // no coasting to a stop
   });
 
-  it('a swipe to the left spins it backward', () => {
-    expect(rpmOf(push(newSpin(0), -1.25, 0.4))).toBeLessThan(-35);
+  it('a swipe to the left turns it backward, and it keeps running that way', () => {
+    const s = push(newSpin(10), -1.25, 0.4);
+    expect(rpmOf(s)).toBeLessThan(-35);
+    expect(rpmOf(coast(s, 10))).toBeLessThan(-35);
+  });
+
+  it('a swipe starts a paused wheel', () => {
+    const s = push(coast(togglePause(newSpin(30)), 2), 1.25, 0.4);
+    expect(s.paused).toBe(false);
+    expect(rpmOf(s)).toBeGreaterThan(35);
+  });
+
+  it('the kept speed never drops below the minimum run speed', () => {
+    const s = push(newSpin(30), -0.55, 0.3); // a gentle opposite swipe
+    expect(Math.abs(motorRpm(s))).toBeGreaterThanOrEqual(MIN_RUN_RPM - 1e-9);
   });
 
   it('ignores slow hand movement', () => {
@@ -67,11 +76,6 @@ describe('swipe to spin', () => {
   });
 
   it('stays within the speed range', () => {
-    expect(Math.abs(rpmOf(push(newSpin(0), 50, 1)))).toBeLessThanOrEqual(90 + 1e-6);
-  });
-
-  it('a fist brakes the wheel to a stop', () => {
-    const s = coast(push(newSpin(0), 1.5, 0.4), 1, true);
-    expect(s.velocity).toBe(0);
+    expect(Math.abs(rpmOf(push(newSpin(5), 50, 1)))).toBeLessThanOrEqual(90 + 1e-6);
   });
 });

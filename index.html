@@ -37,10 +37,10 @@
       </div>
       <button type="button" class="btn icon" id="swapHands" aria-pressed="false" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12l-3-3M16 13H4l3 3" /></svg></button>
       <div class="seg" id="tools" aria-label="Tool"></div>
-      <label class="spin" title="Spin speed (← →, space to stop)">
-        <span>Spin</span>
-        <input id="spin" type="range" min="-90" max="90" step="5" value="20" aria-label="Spin speed in rpm" />
-        <output id="spinOut" for="spin">20 rpm</output>
+      <label class="spin" title="Spin speed (← →). Swipe an open hand beside the form to change it.">
+        <button type="button" class="pause" id="pauseBtn" aria-pressed="false" aria-label="Stop the wheel"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="bars" d="M7 5v10M13 5v10" /><path class="play" d="M7 5l9 5-9 5z" /></svg></button>
+        <input id="spin" type="range" min="-90" max="90" step="5" value="30" aria-label="Spin speed in rpm" />
+        <output id="spinOut" for="spin">30 rpm</output>
       </label>
       <select id="preset" class="btn" aria-label="Starting shape"></select>
       <div class="seg" aria-label="History">
