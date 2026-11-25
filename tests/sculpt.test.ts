@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PRINTERS, shapeLimits, type Shape } from '../src/geometry';
+import { PRINTERS, shapeLimits, touchShape, type Contact, type Shape, type TouchMemory, type TouchParams } from '../src/geometry';
 import { easeAmount, easeHeight, falloff, falloffRows, press, pull, smooth } from '../src/geometry/sculpt';
-import { applyTool, toolForDrag } from '../src/app/tools';
 
 const N = 200;
 const flat = (r = 30) => new Array<number>(N).fill(r);
@@ -99,52 +98,46 @@ describe('height', () => {
   });
 });
 
-describe('tools', () => {
-  it('do nothing while the wheel is stopped', () => {
+describe('touch shaping obeys the shaping rules (SPEC.md 4.4)', () => {
+  const P: TouchParams = { strength: 10, contactMm: 6, falloffMm: 9, volume: 0, autoSmooth: 0, grabReachMm: 15 };
+  const DT = 1 / 60;
+  /** Run one contact through a path of positions, one frame each. */
+  function run(s: Shape, kind: Contact['kind'], path: [number, number][], spinRate = 1): Shape {
+    const memory: TouchMemory = new Map();
+    path.forEach(([x, y], k) => {
+      s = touchShape(s, [{ id: 'a', group: 'a', kind, x, y }], memory, { dt: DT, nowMs: k * DT * 1000, spinRate, params: P, limits }).shape;
+    });
+    return s;
+  }
+  const hold = (p: [number, number], frames: number) => Array.from({ length: frames }, () => p);
+  /** a fingertip that comes in from outside the wall, then holds at x */
+  const pushIn = (x: number, y: number, frames: number): [number, number][] => [[x + 60, y], ...hold([x, y], frames)];
+
+  it('does nothing while the wheel is stopped', () => {
     const s = shape();
-    for (const t of ['press', 'pull', 'smooth', 'height'] as const) {
-      expect(applyTool(s, t, { x: 10, y: 50 }, 1 / 60, 0, limits)).toBe(s);
-    }
-    expect(easeAmount(5, 1 / 60, 0)).toBe(0);
+    expect(run(s, 'tip', pushIn(15, 50, 30), 0)).toBe(s);
+    expect(run(s, 'pinch', [[30, 50], ...hold([45, 50], 30)], 0)).toBe(s);
+    expect(run(s, 'palm', [[0, 130], ...hold([0, 70], 30)], 0)).toBe(s);
+    expect(easeAmount(5, DT, 0)).toBe(0);
   });
 
-  it('shape faster when spinning faster', () => {
-    const slow = applyTool(shape(), 'press', { x: 20, y: 50 }, 1 / 60, 0.3, limits);
-    const fast = applyTool(shape(), 'press', { x: 20, y: 50 }, 1 / 60, 1, limits);
+  it('shapes faster when spinning faster', () => {
+    const slow = run(shape(), 'tip', pushIn(15, 50, 5), 0.3);
+    const fast = run(shape(), 'tip', pushIn(15, 50, 5), 1);
     expect(fast.radii[100]).toBeLessThan(slow.radii[100]);
     expect(slow.radii[100]).toBeLessThan(30);
   });
 
-  it('press only acts where the pointer is inside the outline, on either side of the axis', () => {
-    const s = shape();
-    expect(applyTool(s, 'press', { x: 35, y: 50 }, 1 / 60, 1, limits)).toBe(s);
-    expect(applyTool(s, 'press', { x: 10, y: 120 }, 1 / 60, 1, limits)).toBe(s);
-    const left = applyTool(s, 'press', { x: -20, y: 50 }, 1 / 60, 1, limits);
-    const right = applyTool(s, 'press', { x: 20, y: 50 }, 1 / 60, 1, limits);
-    expect(left.radii).toEqual(right.radii);
+  it('keeps radii within the limits', () => {
+    const squeezed = run(shape(), 'tip', pushIn(0, 50, 600));
+    expect(Math.min(...squeezed.radii)).toBeCloseTo(limits.minR, 6);
+    const pulled = run(shape(), 'pinch', [[30, 50], ...hold([900, 50], 600)]);
+    expect(Math.max(...pulled.radii)).toBeLessThanOrEqual(limits.maxR);
+    expect(Math.max(...pulled.radii)).toBeGreaterThan(30);
   });
 
-  it('keep radii within the limits', () => {
-    let s = shape();
-    for (let k = 0; k < 600; k++) s = applyTool(s, 'press', { x: 0, y: 50 }, 1 / 60, 1, limits);
-    expect(Math.min(...s.radii)).toBeCloseTo(limits.minR, 6);
-    for (let k = 0; k < 600; k++) s = applyTool(s, 'pull', { x: 900, y: 50 }, 1 / 60, 1, limits);
-    expect(Math.max(...s.radii)).toBeLessThanOrEqual(limits.maxR);
-  });
-
-  it('height follows the pointer', () => {
-    let s = shape();
-    for (let k = 0; k < 300; k++) s = applyTool(s, 'height', { x: 0, y: 130 }, 1 / 60, 1, limits);
+  it('height follows a pinch at the rim', () => {
+    const s = run(shape(), 'pinch', [[30, 100], ...hold([30, 130], 300)]);
     expect(s.heightMm).toBeCloseTo(130, 1);
-  });
-
-  it('pick the drag tool from modifiers and the rim (SPEC.md 4.6)', () => {
-    const s = shape();
-    const none = { shift: false, alt: false };
-    expect(toolForDrag('press', { x: 10, y: 50 }, s, none)).toBe('press');
-    expect(toolForDrag('press', { x: 10, y: 50 }, s, { shift: true, alt: false })).toBe('pull');
-    expect(toolForDrag('press', { x: 10, y: 50 }, s, { shift: false, alt: true })).toBe('smooth');
-    expect(toolForDrag('press', { x: 10, y: 99 }, s, none)).toBe('height');
-    expect(toolForDrag('smooth', { x: 10, y: 140 }, s, none)).toBe('height');
   });
 });

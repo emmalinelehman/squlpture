@@ -48,8 +48,6 @@ select.btn option { background: #16181c; color: var(--ink); }
 .spin output { width: 54px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
 
 .status { position: fixed; left: 20px; top: 18px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; font-size: 14px; }
-.status #toolLabel { color: var(--ink); display: flex; align-items: center; gap: 8px; align-self: flex-start; padding: 5px 10px; background: var(--dock); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 10px; }
-.status #toolLabel::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--tool, #8ab4ff); box-shadow: 0 0 8px var(--tool, #8ab4ff); }
 .status #hint { color: var(--ink); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
 .status #hint:empty, .status #spinLabel:empty { display: none; }
 .status #spinLabel { color: var(--dim); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }

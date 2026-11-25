@@ -11,7 +11,7 @@
   <body>
     <div class="err" id="err" role="alert">squlpture needs WebGL (3D graphics), which this browser has turned off. If it worked a moment ago, the browser switched it off after a graphics crash: quit the browser completely, open it again and reload. Your shape is saved.</div>
     <div class="status" id="status">
-      <span id="toolLabel" aria-live="polite">Press</span><span id="spinLabel"></span><span id="hint" aria-live="polite"></span>
+      <span id="spinLabel"></span><span id="hint" aria-live="polite"></span>
       <div class="hands" id="hands" hidden>
         <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
         <span id="handsMsg" aria-live="polite"></span>
@@ -35,8 +35,6 @@
       <div class="seg" id="backdrop" aria-label="Camera backdrop" title="Soften a busy room (B)" hidden>
         <button type="button" data-k="off">Clear</button><button type="button" data-k="low">Soft</button><button type="button" data-k="high">Dim</button>
       </div>
-      <button type="button" class="btn icon" id="swapHands" aria-pressed="false" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12l-3-3M16 13H4l3 3" /></svg></button>
-      <div class="seg" id="tools" aria-label="Tool"></div>
       <label class="spin" title="Spin speed (← →). Swipe an open hand beside the form to change it.">
         <button type="button" class="pause" id="pauseBtn" aria-pressed="false" aria-label="Stop the wheel"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="bars" d="M7 5v10M13 5v10" /><path class="play" d="M7 5l9 5-9 5z" /></svg></button>
         <input id="spin" type="range" min="-90" max="90" step="5" value="30" aria-label="Spin speed in rpm" />

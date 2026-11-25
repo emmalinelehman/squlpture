@@ -8,8 +8,6 @@ import type { HandFeatures, Point3, Pose } from './pose';
 export type HandInput = { side: Side; landmarks: Point3[] };
 export type HandReading = { side: Side; gesture: Pose; features: HandFeatures };
 
-export const GESTURE_LABEL: Record<Pose, string> = { pinch: 'Pinch', point: 'Point', open: 'Open palm', fist: 'Fist', none: 'Rest' };
-
 const SIDES: Side[] = ['left', 'right'];
 
 export class HandControl {

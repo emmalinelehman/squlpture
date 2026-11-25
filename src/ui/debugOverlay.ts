@@ -13,7 +13,7 @@ const BONES: [number, number][] = [
 const TIPS = new Set([4, 8, 12, 16, 20]);
 const HAND_COLOR = { left: '#8ab4ff', right: '#ffb15a' } as const;
 /** fingertip ring color by contact mode */
-const MODE_COLOR: Record<string, string> = { outside: '#9be8c4', inside: '#ff8ea4', above: '#b49cff', grab: '#ffd35a', idle: '#6b717c' };
+const MODE_COLOR: Record<string, string> = { outside: '#9be8c4', inside: '#ff8ea4', above: '#b49cff', grab: '#ffd35a', grabRim: '#ffd35a', idle: '#6b717c' };
 
 export type DebugStats = { trackHz: number; detectMs: number; frameMs: number; delegate: string; detectSize: string; pose: string };
 
@@ -71,7 +71,8 @@ export class DebugOverlay {
           g.arc(p.x, p.y, TIPS.has(i) ? 4 : 2.5, 0, Math.PI * 2);
           g.fill();
           if (!TIPS.has(i)) return;
-          const mode = modes.get(`${hand.side}-${i}`);
+          // a pinch replaces the thumb and index tips with one contact between them
+          const mode = modes.get(`${hand.side}-${i}`) ?? (i === 4 || i === 8 ? modes.get(`${hand.side}-pinch`) : undefined);
           if (!mode) return;
           g.strokeStyle = MODE_COLOR[mode] ?? '#fff';
           g.lineWidth = 2;

@@ -30,11 +30,10 @@ export class Onboarding {
     return this.pending;
   }
 
-  /** Call every frame. `ready` = camera live and hand tracking loaded. */
-  update(ready: boolean, handVisible: boolean, swapped: boolean, input: WalkthroughInput, dt: number, nowMs: number): void {
+  /** Call every frame. `ready` = camera live and hand tracking loaded; `hollow` = the form has an opening. */
+  update(ready: boolean, handVisible: boolean, hollow: boolean, input: WalkthroughInput, dt: number, nowMs: number): void {
     if (!this.pending) return;
     if (!ready) { this.show(''); return; }
-    const spin = swapped ? 'right' : 'left', shape = swapped ? 'left' : 'right';
     if (this.finishedAt) {
       if (nowMs - this.finishedAt > 5000) this.finish(false);
       return;
@@ -53,7 +52,7 @@ export class Onboarding {
       this.skipBtn.textContent = 'Close';
       return;
     }
-    this.render(`Step ${this.walk.index + 1} of ${STEPS.length}`, s.title, s.text(spin, shape), this.walk.fraction, `${s.id}|${swapped}`);
+    this.render(`Step ${this.walk.index + 1} of ${STEPS.length}`, s.title, s.text(hollow), this.walk.fraction, `${s.id}|${hollow}`);
   }
 
   private render(step: string, title: string, text: string, fraction: number, key: string): void {

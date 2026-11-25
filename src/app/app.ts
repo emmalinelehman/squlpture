@@ -3,19 +3,20 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, shapeLimits, shapesEqual, applyStroke,
-  type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, radiusAt, shapeLimits, shapesEqual, touchShape,
+  type Contact, type ContactKind, type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape, type TouchFrame, type TouchMemory,
 } from '../geometry';
-import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
-import { sideFor } from '../gestures/roles';
+import { HandControl } from '../gestures/handControl';
+import { handContacts } from '../gestures/handContacts';
 import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, togglePause, type Spin } from '../gestures/spin';
 import { FistHold } from '../gestures/fistHold';
-import { BACKDROP, type Stage } from '../render/stage';
+import { BACKDROP, MAX_TIP_DOTS, MAX_TOUCH_RINGS, type Stage, type Vec2 } from '../render/stage';
 import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
 import { HandTracker } from '../tracking/handTracker';
 import { coverFit, rawToView } from '../tracking/videoFit';
+import type { Side } from '../tracking/handedness';
 import { HandsIndicator } from '../ui/handsIndicator';
 import { Onboarding } from '../ui/onboarding';
 import { LightMeter } from '../tracking/light';
@@ -28,14 +29,16 @@ import { History } from './history';
 import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
 import { Recorder, formatElapsed } from './recorder';
 import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
-import { TOOLS, applyTool, toolForDrag, toolForGesture, type AxisPoint, type Tool } from './tools';
-import type { Pose } from '../gestures/pose';
 import { tuningValue, validTuning, type Tuning } from './tuning';
 import { TuningPanel } from '../ui/tuningPanel';
 import { DebugOverlay } from '../ui/debugOverlay';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const HAND_CURSOR_COLOR = 0xeceef1;
+const SIDES: Side[] = ['left', 'right'];
+/** an open hand only changes the speed when every contact is this far from the form, mm */
+const SWIPE_CLEAR_MM = 25;
+/** a touch session (one undo step) ends after this long without a change, ms */
+const TOUCH_SESSION_MS = 400;
 const TUNING_KEY = 'squlpture.tuning';
 
 export class App {
@@ -45,11 +48,10 @@ export class App {
   /** reduced motion (SPEC.md 8): slower idle spin, no decorative motion */
   reducedMotion = resolveReducedMotion(readJson('squlpture.reducedMotion'), matchMedia('(prefers-reduced-motion: reduce)').matches);
   spin: Spin;
-  tool: Tool = 'press';
 
-  private drag: { tool: Tool; point: AxisPoint; pointerId: number } | null = null;
-  private hover: AxisPoint | null = null;
-  private mods = { shift: false, alt: false };
+  /** mouse fallback: one contact in the touch model while a button is down */
+  private drag: { kind: ContactKind; point: Vec2; pointerId: number } | null = null;
+  private hover: Vec2 | null = null;
 
   private shapeDirty = true;
   readonly history = new History<Shape>(shapesEqual);
@@ -76,21 +78,21 @@ export class App {
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
   readonly handControl = new HandControl();
-  /** false: left hand spins, right hand shapes (SPEC.md 4.2). true: the other way round. */
-  handsSwapped = false;
-  private readonly palmMotion = new PalmMotion();
+  /** touch shaping (prompts/02 Step 3): the contacts of both hands, rebuilt each tracking frame */
+  private contacts: Contact[] = [];
+  /** where each contact came from, which decides what its touch does */
+  private readonly touchMemory: TouchMemory = new Map();
+  /** a touch session is one undo step: open from the first change until 400 ms without one */
+  private touchOpen = false;
+  private lastTouchMs = 0;
+  private readonly palmMotion: Record<Side, PalmMotion> = { left: new PalmMotion(), right: new PalmMotion() };
+  /** sideways palm speed of the hand that is swiping beside the form, view widths per second */
+  private swipeVx = 0;
   private readonly fistHold = new FistHold();
   private readonly onboarding = new Onboarding();
   private readonly light = new LightMeter();
-  /** fingertip cursor on the axis plane (mm), eased between tracking samples; null = no hand */
-  handCursor: AxisPoint | null = null;
-  /** what the shaping hand is doing; tool is null while its gesture has no effect (rest) */
-  handAction: { gesture: Pose; tool: Tool | null } | null = null;
-  /** spin drawing (SPEC.md 4.5): the stroke in progress, on the axis plane in mm */
-  private stroke: AxisPoint[] | null = null;
   /** a short message in the corner, and when it goes away (ms) */
   private notice = { text: '', until: 0 };
-  private readonly debug = new URLSearchParams(location.search).has('debug');
   private readonly cameraUi: CameraUi;
   private readonly backdrop: VideoBackdrop;
   private wallEditing = false;
@@ -99,8 +101,6 @@ export class App {
   private readonly spinInput = $<HTMLInputElement>('spin');
   private readonly spinOut = $<HTMLOutputElement>('spinOut');
   private readonly presetSelect = $<HTMLSelectElement>('preset');
-  private readonly toolsEl = $<HTMLDivElement>('tools');
-  private readonly toolLabel = $<HTMLSpanElement>('toolLabel');
   private readonly hint = $<HTMLSpanElement>('hint');
   private readonly spinLabel = $<HTMLSpanElement>('spinLabel');
 
@@ -119,7 +119,6 @@ export class App {
     this.spin = newSpin(idleRpm(this.reducedMotion, this.tuning.spinRpm));
     this.bindSpin();
     this.bindPresets();
-    this.bindTools();
     this.bindPointer();
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
@@ -138,13 +137,11 @@ export class App {
     this.updateGraphics();
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindBackdrop();
-    this.bindSwap();
     this.bindProject();
     this.bindRecord();
     this.camera.onChange(s => {
       const live = s.state === 'live';
       $('backdrop').hidden = !live;
-      $('swapHands').hidden = !live;
       this.backdrop.setActive(live);
       if (live) this.tracker.start(this.camera.video);
       else { this.tracker.stop(); this.light.reset(); }
@@ -374,7 +371,7 @@ export class App {
 
   /** Wall slider: one undo step per drag of the slider. */
   setWall(mm: number, done: boolean): void {
-    if (!this.wallEditing) { this.endHandAction(); this.history.begin(this.shape); this.wallEditing = true; }
+    if (!this.wallEditing) { this.endTouch(); this.history.begin(this.shape); this.wallEditing = true; }
     const wallMm = Math.max(this.printer.minWallMm, Math.round(mm * 10) / 10);
     if (wallMm !== this.shape.wallMm) this.setShape(this.clamped({ ...this.shape, wallMm }));
     if (done) { this.history.commit(this.shape); this.wallEditing = false; }
@@ -471,32 +468,9 @@ export class App {
     this.presetSelect.addEventListener('change', () => this.loadPreset(this.presetSelect.value as PresetId));
   }
 
-  selectTool(t: Tool): void {
-    this.tool = t;
-    for (const b of this.toolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === t));
-  }
-
-  private bindTools(): void {
-    this.toolsEl.innerHTML = (Object.keys(TOOLS) as Tool[])
-      .map(t => `<button type="button" data-k="${t}" title="${TOOLS[t].label} (${TOOLS[t].key.toUpperCase()})">${TOOLS[t].label}<kbd>${TOOLS[t].key.toUpperCase()}</kbd></button>`)
-      .join('');
-    this.toolsEl.addEventListener('click', e => {
-      const b = (e.target as HTMLElement).closest('button');
-      if (b) this.selectTool(b.dataset.k as Tool);
-    });
-    this.selectTool(this.tool);
-    const trackMods = (e: KeyboardEvent | PointerEvent) => { this.mods = { shift: e.shiftKey, alt: e.altKey }; };
-    addEventListener('keydown', e => {
-      trackMods(e);
-      if (isTyping(e.target) || e.metaKey || e.ctrlKey) return;
-      const t = (Object.keys(TOOLS) as Tool[]).find(k => TOOLS[k].key === e.key.toLowerCase());
-      if (t) this.selectTool(t);
-    });
-    addEventListener('keyup', trackMods);
-    addEventListener('pointermove', trackMods);
-  }
-
-  /** Mouse fallback (SPEC.md 4.6): drag = press, Shift+drag = pull, Alt+drag = smooth, drag at the rim = height. */
+  /** Mouse fallback: the same touch model with one contact. Drag in from outside pushes in,
+   *  a drag that starts inside the opening pushes out, Shift+drag grabs the wall (or the height,
+   *  at the rim), Alt+drag from above presses the top down. */
   private bindPointer(): void {
     const canvas = this.stage.canvas;
     canvas.addEventListener('pointerdown', e => {
@@ -504,14 +478,11 @@ export class App {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
       if (!p) return;
       e.preventDefault();
-      this.endHandAction(); // the mouse takes over from the hand
+      this.endTouch(); // the mouse takes over from the hands, as its own undo step
       canvas.setPointerCapture(e.pointerId);
-      const tool = toolForDrag(this.tool, p, this.shape, { shift: e.shiftKey, alt: e.altKey });
-      this.drag = { tool, point: p, pointerId: e.pointerId };
-      if (tool === 'draw') this.stroke = [{ ...p }];
+      this.touchMemory.delete('mouse'); // each drag is classified from where it starts
+      this.drag = { kind: e.shiftKey ? 'pinch' : e.altKey ? 'palm' : 'tip', point: p, pointerId: e.pointerId };
       this.hover = p;
-      this.stage.framingLocked = true; // the camera stays fixed while shaping
-      this.onGestureStart();
     });
     canvas.addEventListener('pointermove', e => {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
@@ -526,36 +497,11 @@ export class App {
     canvas.addEventListener('pointerleave', () => { if (!this.drag) this.hover = null; });
   }
 
-  /** Undo snapshot is taken when a shaping gesture starts, not every frame. */
-  private onGestureStart(): void {
-    this.history.begin(this.shape);
-  }
-
-  private onGestureEnd(): void {
+  /** Close the open touch session, committing its undo step. */
+  private endTouch(): void {
+    if (!this.touchOpen) return;
+    this.touchOpen = false;
     this.history.commit(this.shape);
-  }
-
-  /** End the shaping hand's current action, committing its undo step. */
-  private endHandAction(): void {
-    if (!this.handAction) return;
-    const tool = this.handAction.tool;
-    this.handAction = null;
-    if (tool === 'draw') this.finishStroke();
-    if (tool) this.onGestureEnd();
-  }
-
-  /** Start, switch or end the shaping hand's action as its gesture changes (SPEC.md 4.3).
-   *  The undo snapshot is taken when a shaping gesture starts. */
-  private updateHandAction(): void {
-    const hand = this.drag ? null : this.shapingHand();
-    const gesture = hand && this.handCursor ? hand.gesture : null;
-    if (this.handAction && this.handAction.gesture !== gesture) this.endHandAction();
-    if (!this.handAction && gesture && this.handCursor) {
-      const tool = toolForGesture(gesture, this.handCursor, this.shape, this.tool);
-      this.handAction = { gesture, tool };
-      if (tool === 'draw') this.stroke = [{ ...this.handCursor }];
-      if (tool) this.onGestureStart();
-    }
   }
 
   /** Show a short message in the corner for a few seconds. */
@@ -563,30 +509,13 @@ export class App {
     this.notice = { text, until: performance.now() + ms };
   }
 
-  /** The stroke ended: it becomes the new profile (SPEC.md 4.5), then the user refines it as clay.
-   *  Runs before the gesture's undo step is committed, so one undo brings the old shape back. */
-  private finishStroke(): void {
-    const stroke = this.stroke;
-    this.stroke = null;
-    this.stage.setStroke(null);
-    if (!stroke) return;
-    const profile = applyStroke(this.shape, stroke, { limits: shapeLimits(this.shape, this.printer), smoothMm: this.tuning.drawSmoothMm, blendMm: this.tuning.drawBlendMm });
-    if (!profile) { this.flash('Stroke too short. Draw the full side of the form.'); return; }
-    this.setShape(this.clamped({ ...this.shape, ...profile }));
-    this.stage.reframe();
-    this.selectTool('press');
-  }
-
-  /** End an in-progress drag or hand action (before undo, presets, etc.) so its snapshot is committed first. */
+  /** End an in-progress drag or touch session (before undo, presets, etc.) so its snapshot is committed first. */
   private endDrag(): void {
-    this.endHandAction();
-    if (!this.drag) return;
-    this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
-    const tool = this.drag.tool;
-    this.drag = null;
-    this.stage.framingLocked = false;
-    if (tool === 'draw') this.finishStroke();
-    this.onGestureEnd();
+    if (this.drag) {
+      this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
+      this.drag = null;
+    }
+    this.endTouch();
   }
 
   /** Dim/blur the feed so the form reads against a busy room (SPEC.md 4.1). Remembered per browser. */
@@ -611,52 +540,51 @@ export class App {
     });
   }
 
-  /** Which hand spins and which shapes. Remembered per browser. */
-  setHandsSwapped(swapped: boolean): void {
-    this.handsSwapped = swapped;
-    const b = $<HTMLButtonElement>('swapHands');
-    const label = swapped ? 'Hands swapped: right spins, left shapes' : 'Swap hands (now: left spins, right shapes)';
-    b.setAttribute('aria-pressed', String(swapped));
-    b.setAttribute('aria-label', label);
-    b.title = `${label} (X)`;
-    try { localStorage.setItem('squlpture.swapHands', swapped ? '1' : '0'); } catch { /* not remembered */ }
-  }
-
-  private bindSwap(): void {
-    let saved: string | null = null;
-    try { saved = localStorage.getItem('squlpture.swapHands'); } catch { /* ignore */ }
-    this.setHandsSwapped(saved === '1');
-    $('swapHands').addEventListener('click', () => this.setHandsSwapped(!this.handsSwapped));
-    addEventListener('keydown', e => {
-      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'x' || this.camera.state !== 'live') return;
-      this.setHandsSwapped(!this.handsSwapped);
-    });
-  }
-
-  /** The hand that shapes (the right hand unless swapped). */
-  private shapingHand(): HandReading | null {
-    return this.handControl.readings[sideFor('shape', this.handsSwapped)] ?? null;
-  }
-
-  /** The hand that spins the wheel (the left hand unless swapped). */
-  private spinHand(): HandReading | null {
-    return this.handControl.readings[sideFor('spin', this.handsSwapped)] ?? null;
-  }
-
-  /** Classify gestures once per tracking frame. */
+  /** Once per tracking frame: classify each hand, turn it into touch contacts on the axis
+   *  plane, and measure its swipe. */
   private updateGestures(): void {
     const v = this.camera.video;
-    if (this.camera.state !== 'live' || !v.videoWidth) { this.handControl.clear(); this.palmMotion.reset(); return; }
+    if (this.camera.state !== 'live' || !v.videoWidth) {
+      this.handControl.clear();
+      for (const side of SIDES) this.palmMotion[side].reset();
+      this.contacts = [];
+      this.swipeVx = 0;
+      return;
+    }
     const fresh = this.handControl.update(this.tracker.hands, this.tracker.seq, v.videoWidth / v.videoHeight, this.tracker.sampleMs);
     if (!fresh) return;
-    // sideways palm speed of the spin hand, measured on the mirrored view
-    const spin = this.spinHand();
-    if (spin?.gesture === 'open') {
-      const { u } = rawToView(spin.features.palm.x, spin.features.palm.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
-      this.palmMotion.update(u, this.tracker.sampleMs);
-    } else {
-      this.palmMotion.reset();
+    // a raw landmark, mirrored like the display, cast onto the axis plane (SPEC.md 4.4)
+    const fit = coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight);
+    const toAxis = (p: { x: number; y: number }) => {
+      const { u, v: vv } = rawToView(p.x, p.y, fit);
+      return this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
+    };
+    const contacts: Contact[] = [];
+    let vx = 0;
+    for (const side of SIDES) {
+      const reading = this.handControl.readings[side];
+      const hand = this.tracker.hands.find(h => h.side === side);
+      const motion = this.palmMotion[side];
+      if (!reading || !hand) { motion.reset(); continue; }
+      const own = handContacts(side, hand.landmarks, reading.gesture, reading.features, toAxis);
+      contacts.push(...own);
+      // an open hand well clear of the form swipes; near the form it shapes, and never both
+      if (reading.gesture === 'open' && own.every(c => this.clearOfForm(c))) {
+        const speed = motion.update(rawToView(reading.features.palm.x, reading.features.palm.y, fit).u, this.tracker.sampleMs);
+        if (Math.abs(speed) > Math.abs(vx)) vx = speed;
+      } else {
+        motion.reset();
+      }
     }
+    this.contacts = contacts;
+    this.swipeVx = vx;
+  }
+
+  /** True when a contact is at least SWIPE_CLEAR_MM away from the form. */
+  private clearOfForm(c: Contact): boolean {
+    const H = this.shape.heightMm;
+    if (c.y < -SWIPE_CLEAR_MM || c.y > H + SWIPE_CLEAR_MM) return true;
+    return Math.abs(c.x) - radiusAt(this.shape, Math.min(H, Math.max(0, c.y))) > SWIPE_CLEAR_MM;
   }
 
   /** Spin (prompts/02 Step 2): an open palm swipe beside the form changes the speed, which
@@ -666,26 +594,33 @@ export class App {
     const bothFists = r.left?.gesture === 'fist' && r.right?.gesture === 'fist';
     if (this.fistHold.update(bothFists, dt)) this.togglePause();
     const before = this.spin.motor;
-    this.spin = stepSpin(swipeSpin(this.spin, this.palmMotion.vx, dt, this.tuning.swipeGain), dt);
+    this.spin = stepSpin(swipeSpin(this.spin, this.swipeVx, dt, this.tuning.swipeGain), dt);
     if (this.spin.motor !== before) this.syncSpinControls();
     this.spinLabel.textContent = this.fistHold.progress > 0.15 ? (this.spin.paused ? 'Starting…' : 'Stopping…')
-      : Math.abs(this.palmMotion.vx) >= SWIPE_MIN ? 'Speed' : this.spin.paused ? 'Stopped' : '';
+      : Math.abs(this.swipeVx) >= SWIPE_MIN ? 'Speed' : this.spin.paused ? 'Stopped' : '';
   }
 
-  /** Index fingertip, mirrored like the display, cast onto the axis plane (SPEC.md 4.4). */
-  private updateHandCursor(dt: number): void {
-    const hand = this.camera.state === 'live' ? this.shapingHand() : null;
-    const v = this.camera.video;
-    if (!hand || !v.videoWidth) { this.handCursor = null; return; }
-    // the point that acts: the pinch itself, the palm for smoothing, else the index fingertip
-    const f = hand.features;
-    const tip = hand.gesture === 'pinch' ? f.pinchPoint : hand.gesture === 'open' ? f.palm : f.indexTip;
-    const { u, v: vv } = rawToView(tip.x, tip.y, coverFit(v.videoWidth, v.videoHeight, innerWidth, innerHeight));
-    const target = this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
-    if (!target) { this.handCursor = null; return; }
-    // no extra easing: the landmark filter already smooths, and every ms of lag shows
-    void dt;
-    this.handCursor = target;
+  /** One frame of touch shaping: everything that touches the form shapes it, hands or mouse.
+   *  A touch session is one undo step. */
+  private updateTouch(dt: number, now: number, rate: number): TouchFrame {
+    const contacts: Contact[] =
+      this.wallEditing ? [] // the wall slider owns the undo step while it is dragged
+      : this.drag ? [{ id: 'mouse', group: 'mouse', kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y, radiusMm: 1, trusted: true }]
+      : this.contacts;
+    const before = this.shape;
+    const t = this.tuning;
+    const frame = touchShape(before, contacts, this.touchMemory, {
+      dt, nowMs: now, spinRate: rate, limits: shapeLimits(before, this.printer),
+      params: { strength: t.strength, contactMm: t.contactMm, falloffMm: t.falloffMm, volume: t.volume, autoSmooth: t.autoSmooth, grabReachMm: t.grabReachMm },
+    });
+    if (frame.changed) {
+      if (!this.touchOpen) { this.history.begin(before); this.touchOpen = true; }
+      this.lastTouchMs = now;
+      this.setShape(frame.shape);
+    } else if (this.touchOpen && !this.drag && now - this.lastTouchMs > TOUCH_SESSION_MS) {
+      this.endTouch();
+    }
+    return frame;
   }
 
   start(): void {
@@ -704,7 +639,7 @@ export class App {
   private update(dt: number, now: number): void {
     this.tracker.tick(now);
     const live = this.camera.state === 'live';
-    this.handsIndicator.update(this.camera.state, this.tracker, this.handsSwapped, live && this.light.update(this.camera.video, now));
+    this.handsIndicator.update(this.camera.state, this.tracker, live && this.light.update(this.camera.video, now));
 
     this.updateGestures();
     this.updateSpin(dt);
@@ -712,51 +647,28 @@ export class App {
     this.spinOut.textContent = this.spin.paused && Math.abs(rpmOf(this.spin)) < 0.5 ? 'stopped' : `${Math.round(rpmOf(this.spin))} rpm`;
 
     const rate = shapingRate(this.spin.velocity, this.tuning.fullShapingRpm);
-    this.updateHandCursor(dt);
-    this.updateHandAction();
-    const hand = this.drag ? null : this.shapingHand();
-    this.stage.framingLocked = !!this.drag || !!hand; // the camera stays fixed while shaping
-    const acting = this.drag ?? (this.handAction?.tool && this.handCursor ? { tool: this.handAction.tool, point: this.handCursor } : null);
-    let changed = false;
-    if (acting?.tool === 'draw' && this.stroke) {
-      const last = this.stroke[this.stroke.length - 1];
-      if (!last || Math.hypot(acting.point.x - last.x, acting.point.y - last.y) > 0.5) {
-        this.stroke.push({ ...acting.point });
-        this.stage.setStroke(this.stroke);
-      }
-    } else if (acting) {
-      const next = applyTool(this.shape, acting.tool, acting.point, dt, rate, shapeLimits(this.shape, this.printer));
-      changed = next !== this.shape;
-      if (changed) this.setShape(next);
-    }
+    const frame = this.updateTouch(dt, now, rate);
+    // the camera stays fixed while shaping, so the hand-to-clay mapping is stable
+    this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0;
+    this.stage.setFingertips(this.contacts.filter(c => c.kind !== 'palm').slice(0, MAX_TIP_DOTS).map(c => ({ x: c.x, y: c.y, active: frame.acting.has(c.id) })));
+    this.stage.setTouchRings(touchRings(frame, this.shape));
+    this.stage.setCursor(this.drag?.point ?? this.hover, 0xffffff, !!this.drag); // mouse only
     this.onboarding.update(
-      live && this.tracker.state === 'ready', this.tracker.hands.length > 0, this.handsSwapped,
-      { swiping: Math.abs(this.palmMotion.vx) >= SWIPE_MIN, rpm: rpmOf(this.spin), tool: acting?.tool ?? null, changed }, dt, now,
+      live && this.tracker.state === 'ready', this.tracker.hands.length > 0, this.shape.mode === 'hollow',
+      { swiping: Math.abs(this.swipeVx) >= SWIPE_MIN, pushedIn: frame.pushedIn, pushedOut: frame.pushedOut, heightDelta: frame.heightDelta, paused: this.spin.paused }, dt, now,
     );
 
-    // cursor and corner label: the hand's action or gesture while a hand is shaping, else the mouse tool
-    const shown = this.drag?.tool ?? (this.hover ? toolForDrag(this.tool, this.hover, this.shape, this.mods) : this.tool);
-    let label = TOOLS[shown].label, color = TOOLS[shown].color;
-    if (hand && this.handCursor) {
-      const tool = this.handAction?.tool ?? null;
-      label = tool ? TOOLS[tool].label : hand.gesture === 'fist' ? GESTURE_LABEL.none : GESTURE_LABEL[hand.gesture];
-      color = tool ? TOOLS[tool].color : HAND_CURSOR_COLOR;
-      this.stage.setCursor(this.handCursor, color, !!tool);
-    } else {
-      this.stage.setCursor(this.drag?.point ?? this.hover, color, !!this.drag);
-    }
-    this.toolLabel.textContent = label;
-    this.toolLabel.style.setProperty('--tool', '#' + color.toString(16).padStart(6, '0'));
-    this.hint.textContent = acting && acting.tool !== 'draw' && rate === 0 ? 'Spin the wheel to shape'
-      : now < this.notice.until ? this.notice.text
-      : this.tool === 'draw' && !acting ? (hand ? 'Pinch and draw one side of the form' : 'Drag to draw one side of the form')
-      : this.debug && hand ? `pinch ${hand.features.pinchRatio.toFixed(2)} · ${GESTURE_LABEL[hand.gesture]}` : '';
+    this.hint.textContent = now < this.notice.until ? this.notice.text
+      : rate === 0 && (this.drag || this.contacts.length) ? 'The wheel is stopped. Space or two fists to start it.' : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);
-    this.debugOverlay.draw(live ? this.tracker.hands : [], this.camera.video, new Map(), {
+    this.debugOverlay.draw(live ? this.tracker.hands : [], this.camera.video, frame.modes, {
       trackHz: this.tracker.rateHz, detectMs: this.tracker.lastDetectMs, frameMs: this.frameMs,
       delegate: this.tracker.delegate ?? '', detectSize: this.tracker.detectSize,
-      pose: Object.values(this.handControl.readings).map(r => `${r!.side}: ${r!.gesture} (pinch ${r!.features.pinchRatio.toFixed(2)})`).join('  '),
+      pose: Object.values(this.handControl.readings).map(r => {
+        const extra = [frame.modes.get(`${r!.side}-pinch`), frame.modes.get(`${r!.side}-palm`)].filter(Boolean).join(' ');
+        return `${r!.side}: ${r!.gesture} (pinch ${r!.features.pinchRatio.toFixed(2)})${extra ? ' ' + extra : ''}`;
+      }).join('  '),
     });
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
@@ -769,6 +681,19 @@ export class App {
 }
 
 const AUTOSAVE_KEY = 'squlpture.autosave';
+
+/** The heights being touched, strongest first, as rings just outside the wall. Touches at
+ *  nearly the same height share a ring. */
+function touchRings(frame: TouchFrame, shape: Shape): { y: number; radiusMm: number; strength: number }[] {
+  const kept: { y: number; strength: number }[] = [];
+  for (const t of [...frame.touches].sort((a, b) => b.strength - a.strength)) {
+    if (kept.length < MAX_TOUCH_RINGS && kept.every(k => Math.abs(k.y - t.y) > 4)) kept.push(t);
+  }
+  return kept.map(t => {
+    const y = Math.min(shape.heightMm, Math.max(0, t.y));
+    return { y, radiusMm: radiusAt(shape, y) + 1.5, strength: t.strength };
+  });
+}
 
 function readAutosave(): Project | null {
   try {

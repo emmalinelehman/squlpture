@@ -1,35 +1,36 @@
-// First-run gesture walkthrough (SPEC.md 4.7): four steps, each completed by doing the gesture.
+// First-run walkthrough (SPEC.md 4.7): each step is completed by doing it.
 // Pure state machine; the card that shows it is ui/onboarding.ts.
 
-import type { Tool } from './tools';
+export type StepId = 'touch' | 'grow' | 'widen' | 'speed' | 'stop';
 
-export type StepId = 'spin' | 'press' | 'pull' | 'smooth';
-
-export type Step = { id: StepId; title: string; text: (spinHand: string, shapeHand: string) => string };
+/** `hollow`: the form has an opening to reach into. */
+export type Step = { id: StepId; title: string; text: (hollow: boolean) => string };
 
 export const STEPS: Step[] = [
-  { id: 'spin', title: 'Spin', text: spin => `Swipe your open ${spin} hand sideways, like turning a lazy Susan. A fist brakes.` },
-  { id: 'press', title: 'Press', text: (_, shape) => `Point with your ${shape} hand and push your fingertip into the spinning form.` },
-  { id: 'pull', title: 'Pull', text: (_, shape) => `Pinch the wall with your ${shape} hand and draw it outward. Pinch at the rim to raise it.` },
-  { id: 'smooth', title: 'Smooth', text: (_, shape) => `Hold your open ${shape} hand beside the form to smooth it.` },
+  { id: 'touch', title: 'Touch', text: () => 'Bring a fingertip in from the side and push it into the spinning form. Any finger, either hand.' },
+  { id: 'grow', title: 'Squeeze', text: () => 'Squeeze the form between both hands. It grows taller, like clay.' },
+  { id: 'widen', title: 'Widen', text: hollow => hollow
+    ? 'Reach down through the opening and push the wall outward from inside.'
+    : 'Pinch the wall and pull it outward.' },
+  { id: 'speed', title: 'Speed', text: () => 'Swipe an open hand sideways beside the form, clear of it, to change the speed.' },
+  { id: 'stop', title: 'Stop and start', text: () => 'Hold up two fists to stop the wheel. Do it again to start it.' },
 ];
 
 /** What is happening this frame. */
 export type WalkthroughInput = {
-  /** the spin hand is swiping */
+  /** an open hand is swiping beside the form */
   swiping: boolean;
-  /** wheel speed, rpm */
-  rpm: number;
-  /** the tool acting on the form right now (mouse or hand), or null */
-  tool: Tool | null;
-  /** the form changed this frame */
-  changed: boolean;
+  /** a touch pushed the wall in / out this frame */
+  pushedIn: boolean;
+  pushedOut: boolean;
+  /** height change this frame, mm */
+  heightDelta: number;
+  /** the wheel is stopped on purpose */
+  paused: boolean;
 };
 
-/** seconds of doing a gesture that complete its step */
-const NEED_S: Record<StepId, number> = { spin: 0.2, press: 0.6, pull: 0.6, smooth: 0.8 };
-/** the wheel must reach this speed for the spin step, rpm */
-export const SPIN_STEP_RPM = 15;
+/** seconds of doing a step that complete it (the stop step is an event, not a duration) */
+const NEED_S: Record<StepId, number> = { touch: 0.5, grow: 0.4, widen: 0.5, speed: 0.2, stop: 1 };
 
 export class Walkthrough {
   index = 0;
@@ -53,14 +54,19 @@ export class Walkthrough {
   update(input: WalkthroughInput, dt: number): boolean {
     const s = this.step;
     if (!s) return false;
-    const doing =
-      s.id === 'spin' ? input.swiping :
-      s.id === 'press' ? input.tool === 'press' && input.changed :
-      s.id === 'pull' ? (input.tool === 'pull' || input.tool === 'height') && input.changed :
-      input.tool === 'smooth' && Math.abs(input.rpm) > 0;
-    if (doing) this.progress += dt;
-    const complete = this.progress >= NEED_S[s.id] && (s.id !== 'spin' || Math.abs(input.rpm) >= SPIN_STEP_RPM);
-    if (!complete) return false;
+    if (s.id === 'stop') {
+      // stop the wheel (half way), then start it again
+      if (input.paused) this.progress = 0.5;
+      else if (this.progress > 0) this.progress = 1;
+    } else {
+      const doing =
+        s.id === 'touch' ? input.pushedIn :
+        s.id === 'grow' ? input.heightDelta > 0 :
+        s.id === 'widen' ? input.pushedOut :
+        input.swiping;
+      if (doing) this.progress += dt;
+    }
+    if (this.progress < NEED_S[s.id]) return false;
     this.index++;
     this.progress = 0;
     return true;

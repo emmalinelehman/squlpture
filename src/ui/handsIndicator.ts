@@ -2,7 +2,6 @@
 
 import type { CameraState } from '../tracking/camera';
 import type { HandTracker } from '../tracking/handTracker';
-import { roleOf } from '../gestures/roles';
 
 export class HandsIndicator {
   private readonly el = document.getElementById('hands') as HTMLDivElement;
@@ -12,14 +11,14 @@ export class HandsIndicator {
   ) as Record<'left' | 'right', HTMLElement>;
   private last = '';
 
-  update(camera: CameraState, tracker: HandTracker, swapped: boolean, lowLight: boolean): void {
+  update(camera: CameraState, tracker: HandTracker, lowLight: boolean): void {
     const seen = new Set(tracker.hands.map(h => h.side));
     const text = camera !== 'live' ? '' :
       tracker.state === 'loading' || tracker.state === 'idle' ? 'Loading hand tracking…' :
       tracker.state === 'error' ? 'Hand tracking could not start. The mouse still works.' :
       lowLight ? 'Low light. Hands track better in a brighter room.' :
       seen.size === 0 ? 'Show your hands' : '';
-    const key = `${camera}|${tracker.state}|${[...seen].join()}|${text}|${swapped}`;
+    const key = `${camera}|${tracker.state}|${[...seen].join()}|${text}`;
     if (key === this.last) return;
     this.last = key;
     this.el.hidden = camera !== 'live';
@@ -29,9 +28,8 @@ export class HandsIndicator {
       this.dots[side].hidden = !showDots;
       this.dots[side].classList.toggle('seen', seen.has(side));
       const name = side === 'left' ? 'Left' : 'Right';
-      const role = roleOf(side, swapped) === 'spin' ? 'spins' : 'shapes';
-      this.dots[side].textContent = `${name} ${role}`;
-      this.dots[side].title = `${name} hand ${role} (${seen.has(side) ? 'detected' : 'not detected'})`;
+      this.dots[side].textContent = name;
+      this.dots[side].title = `${name} hand ${seen.has(side) ? 'detected' : 'not detected'}`;
     }
   }
 }
