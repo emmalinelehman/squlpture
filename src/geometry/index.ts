@@ -13,3 +13,5 @@ export * from './clayTools';
 export * from './clayPack';
 export * from './clayChecks';
 export * from './clayDraw';
+export * from './airStroke';
+export * from './solid';
