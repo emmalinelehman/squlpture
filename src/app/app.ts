@@ -12,7 +12,7 @@ import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, togglePause, type Spin } from '../gestures/spin';
 import { FistHold } from '../gestures/fistHold';
 import { BACKDROP, MAX_TIP_DOTS, MAX_TOUCH_RINGS, type Stage, type Vec2 } from '../render/stage';
-import { VideoBackdrop, type BackdropLevel } from '../render/videoBackdrop';
+import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
 import { HandTracker } from '../tracking/handTracker';
 import { coverFit, rawToView } from '../tracking/videoFit';
@@ -136,12 +136,10 @@ export class App {
     if (safe) { this.simpleMaterial = true; this.lookPanel.sync(); }
     this.updateGraphics();
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
-    this.bindBackdrop();
     this.bindProject();
     this.bindRecord();
     this.camera.onChange(s => {
       const live = s.state === 'live';
-      $('backdrop').hidden = !live;
       this.backdrop.setActive(live);
       if (live) this.tracker.start(this.camera.video);
       else { this.tracker.stop(); this.light.reset(); }
@@ -516,28 +514,6 @@ export class App {
       this.drag = null;
     }
     this.endTouch();
-  }
-
-  /** Dim/blur the feed so the form reads against a busy room (SPEC.md 4.1). Remembered per browser. */
-  private bindBackdrop(): void {
-    const el = $<HTMLDivElement>('backdrop');
-    const levels: BackdropLevel[] = ['off', 'low', 'high'];
-    const set = (l: BackdropLevel) => {
-      this.backdrop.setLevel(l);
-      for (const b of el.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === l));
-      try { localStorage.setItem('squlpture.backdrop', l); } catch { /* not remembered */ }
-    };
-    let saved: string | null = null;
-    try { saved = localStorage.getItem('squlpture.backdrop'); } catch { /* ignore */ }
-    set(levels.includes(saved as BackdropLevel) ? (saved as BackdropLevel) : 'off');
-    el.addEventListener('click', e => {
-      const b = (e.target as HTMLElement).closest('button');
-      if (b) set(b.dataset.k as BackdropLevel);
-    });
-    addEventListener('keydown', e => {
-      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'b' || this.camera.state !== 'live') return;
-      set(levels[(levels.indexOf(this.backdrop.currentLevel) + 1) % levels.length]);
-    });
   }
 
   /** Once per tracking frame: classify each hand, turn it into touch contacts on the axis
