@@ -24,6 +24,8 @@ const FOV = 32;
 const CAMERA_TILT_DEG = 9;
 
 export type Vec2 = { x: number; y: number };
+export const MAX_TIP_DOTS = 12;
+export const MAX_TOUCH_RINGS = 6;
 
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
@@ -41,6 +43,10 @@ export class Stage {
   private readonly glowMat: THREE.SpriteMaterial;
   /** the stroke being drawn and its mirror image, which together show the silhouette */
   private readonly strokeLines: Line2[];
+  /** a glow dot per fingertip contact, pooled */
+  private readonly tipDots: THREE.Sprite[] = [];
+  /** a thin ring around the form at each height being touched, pooled */
+  private readonly touchRings: Line2[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly axisPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
@@ -61,7 +67,7 @@ export class Stage {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.className = 'stage';
     this.renderer.domElement.setAttribute('role', 'img');
-    this.renderer.domElement.setAttribute('aria-label', 'The form on its turntable. Shape it with the tools in the toolbar, the mouse, or your hands.');
+    this.renderer.domElement.setAttribute('aria-label', 'The spinning form. Shape it with your hands or the mouse.');
     container.prepend(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(BACKDROP);
@@ -80,7 +86,8 @@ export class Stage {
     this.spin.add(this.form);
 
     this.cursorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
-    this.glowMat = new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, depthTest: false, transparent: true, blending: THREE.AdditiveBlending });
+    const glowMap = glowTexture();
+    this.glowMat = new THREE.SpriteMaterial({ map: glowMap, color: 0xffffff, depthTest: false, transparent: true, blending: THREE.AdditiveBlending });
     this.cursor = new THREE.Group();
     const dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 16, 12), this.cursorMat);
     const glow = new THREE.Sprite(this.glowMat);
@@ -100,6 +107,28 @@ export class Stage {
       return line;
     });
 
+    for (let i = 0; i < MAX_TIP_DOTS; i++) {
+      const dot = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: 0xeceef1, depthTest: false, transparent: true, blending: THREE.AdditiveBlending }));
+      dot.renderOrder = 10;
+      dot.visible = false;
+      this.scene.add(dot);
+      this.tipDots.push(dot);
+    }
+    // unit circle around the spin axis; each ring is scaled to its radius. Not in the spin
+    // group: a ring of revolution looks the same at every angle.
+    const circle: number[] = [];
+    for (let i = 0; i <= 96; i++) circle.push(Math.cos((i / 96) * Math.PI * 2), 0, Math.sin((i / 96) * Math.PI * 2));
+    const circleGeo = new LineGeometry().setPositions(circle);
+    for (let i = 0; i < MAX_TOUCH_RINGS; i++) {
+      const mat = new LineMaterial({ color: 0xdfe8ff, linewidth: 2, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const ring = new Line2(circleGeo, mat);
+      ring.renderOrder = 8;
+      ring.visible = false;
+      ring.frustumCulled = false;
+      this.scene.add(ring);
+      this.touchRings.push(ring);
+    }
+
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -114,6 +143,32 @@ export class Stage {
       for (const p of points!) flat.push((k === 0 ? p.x : -p.x) * SCENE_SCALE, p.y * SCENE_SCALE, 0);
       line.geometry.dispose();
       line.geometry = new LineGeometry().setPositions(flat);
+    });
+  }
+
+  /** A glow dot for each fingertip contact on the axis plane (mm): faint when free, bright
+   *  when it is shaping the form. Points beyond the pool are dropped. */
+  setFingertips(points: { x: number; y: number; active: boolean }[]): void {
+    this.tipDots.forEach((dot, i) => {
+      const p = points[i];
+      dot.visible = !!p;
+      if (!p) return;
+      dot.position.set(p.x * SCENE_SCALE, p.y * SCENE_SCALE, 0);
+      dot.scale.setScalar(p.active ? 0.3 : 0.15);
+      dot.material.opacity = p.active ? 1 : 0.4;
+    });
+  }
+
+  /** A thin ring around the form at each height being touched (mm), brighter for a firmer
+   *  touch (strength 0..1). Rings beyond the pool are dropped. */
+  setTouchRings(rings: { y: number; radiusMm: number; strength: number }[]): void {
+    this.touchRings.forEach((ring, i) => {
+      const r = rings[i];
+      ring.visible = !!r;
+      if (!r) return;
+      ring.position.y = r.y * SCENE_SCALE;
+      ring.scale.set(r.radiusMm * SCENE_SCALE, 1, r.radiusMm * SCENE_SCALE);
+      ring.material.opacity = 0.25 + 0.6 * Math.min(1, Math.max(0, r.strength));
     });
   }
 
@@ -212,7 +267,7 @@ export class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    for (const line of this.strokeLines) line.material.resolution.set(w, h);
+    for (const line of [...this.strokeLines, ...this.touchRings]) line.material.resolution.set(w, h);
   }
 
   render(dt: number, immediateFrame = false): void {
