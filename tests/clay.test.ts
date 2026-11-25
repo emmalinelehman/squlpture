@@ -200,18 +200,19 @@ describe('sculpting: push moves clay, it never deletes it', () => {
     expectSound(clay);
   });
 
-  it('a finger pressed through a thin wall faster than it gives leaves the wall bent, not holed or pushed back', () => {
+  it.each([10, 20])('a finger pressed through a thin wall leaves the wall bent, not holed or pushed back (strength %s)', strength => {
     const cup = preset('cup', 'hollow');
     const y = 45, R0 = outerR(cup, 0, y);
     const path: Frame[] = [];
-    // 45 mm/s: faster than the clay can give, so the finger ends up in the cup
+    // 45 mm/s on into the cup, 26 mm past the wall
     for (let k = 0; k < 24; k++) path.push([c('a', 'push', R0 + 10 - k * 1.5, y)]);
-    const through = run(cup, [...path, ...repeat([c('a', 'push', R0 - 26, y)], 90)]).clay;
+    const through = run(cup, [...path, ...repeat([c('a', 'push', R0 - 26, y)], 90)], { strength, volume: 0.6, smooth: 1.5 }).clay;
     const runs = runsAt(through, 0, y);
     expect(runs).toHaveLength(1);
     expect(runs[0][1]).toBeLessThan(R0 - 1); // bent in
     expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.4); // not thinned
     expect(pieces(through)).toBe(1);
+    expectSound(through);
   });
 
   it('pushing near the base keeps the base flat on the bed', () => {
@@ -232,13 +233,13 @@ describe('sculpting: push moves clay, it never deletes it', () => {
 
 /** Run contacts given as a function of time, sampled like hand tracking: they change only
  *  `trackHz` times a second and hold in between, while frames run at `fps`. Stopped wheel. */
-function sampled(start: Clay, at: (t: number) => Frame, trackHz: number, fps: number, seconds: number) {
+function sampled(start: Clay, at: (t: number) => Frame, trackHz: number, fps: number, seconds: number, params: Partial<ClayParams> = {}) {
   const clay = cloneClay(start), memory: ClayMemory = new Map(), dt = 1 / fps;
   let contacts = at(0), lastSample = 0, acting = 0, frames = 0, skippedAfterTouch = 0;
   for (let f = 0; f * dt < seconds; f++) {
     const t = f * dt;
     if (t - lastSample >= 1 / trackHz - 1e-9) { lastSample = t; contacts = at(t); }
-    const r = sculpt(clay, contacts, memory, { dt, nowMs: t * 1000, angle: 0, prevAngle: 0, params: P });
+    const r = sculpt(clay, contacts, memory, { dt, nowMs: t * 1000, angle: 0, prevAngle: 0, params: { ...P, ...params } });
     frames++;
     if (r.acting.size) acting++;
     else if (acting > 0) skippedAfterTouch++;
@@ -246,13 +247,48 @@ function sampled(start: Clay, at: (t: number) => Frame, trackHz: number, fps: nu
   return { clay, acting, frames, skippedAfterTouch };
 }
 
+/** The app's default strength (src/app/tuning.ts): the clay keeps up with a hand. */
+const FEEL: Partial<ClayParams> = { strength: 20, volume: 0.6, smooth: 1.5 };
+
+describe('sculpting: it feels like clay (the default strength)', () => {
+  it('on a spinning form, a fingertip held in cuts most of its depth on the first pass and all of it within two turns', () => {
+    const R0 = outerR(lump, 0, 35);
+    // in from outside at 60 mm/s to 10 mm past the surface, then held: 30 rpm, 2 s a turn
+    const path = (frames: number) => [[c('a', 'push', R0 + 10, 35)], ...Array.from({ length: frames }, (_, k) => [c('a', 'push', Math.max(R0 - 10, R0 + 10 - 2 * k), 35)])];
+    const ring = (clay: Clay) => [0, 45, 90, 135, 180, 225, 270, 315].map(d => R0 - outerR(clay, d, 35));
+    const half = ring(run(lump, path(40), FEEL, 30).clay); // about half a turn after touching
+    expect(Math.max(...half)).toBeGreaterThan(5);
+    const two = run(lump, path(140), FEEL, 30).clay;
+    for (const d of ring(two)) expect(d).toBeGreaterThan(8);
+    expectSound(two);
+  });
+
+  it('the clay ends where the fingertip is: a light touch leaves a shallow groove, a near miss nothing', () => {
+    const R0 = outerR(lump, 0, 35);
+    const light = run(lump, approach('push', R0 - 1, 35, 60), FEEL, 30).clay; // 1 mm in, one turn
+    const dents = [0, 90, 180, 270].map(d => R0 - outerR(light, d, 35));
+    for (const d of dents) { expect(d).toBeGreaterThan(0.8); expect(d).toBeLessThan(4); }
+    // 3 mm outside the surface: no force field around the finger
+    const near = run(lump, approach('push', R0 + 3, 35, 60), FEEL, 30).clay;
+    expect(claysEqual(near, lump)).toBe(true);
+  });
+
+  it('on a stopped form, the dent follows a finger pressing in at 60 mm/s within a few mm', () => {
+    const R0 = outerR(lump, 0, 35);
+    const frames: Frame[] = [[c('a', 'push', R0 + 10, 35)], ...Array.from({ length: 10 }, (_, k) => [c('a', 'push', R0 + 8 - 2 * k, 35)])];
+    const { clay } = run(lump, frames, FEEL); // the tip ends 10 mm in
+    expect(outerR(clay, 0, 35)).toBeLessThan(R0 - 10 + 4);
+    expect(outerR(clay, 0, 35)).toBeGreaterThan(R0 - 10 - 2); // and not past the tip
+  });
+});
+
 describe('sculpting: the tracking rate', () => {
   it('a slow press keeps acting between tracking samples (9 Hz tracking, 60 fps)', () => {
     const R0 = outerR(lump, 0, 35);
     // in from 10 mm outside at 40 mm/s to 6 mm past the surface, then hold
     const r = sampled(lump, t => [c('a', 'push', Math.max(R0 - 6, R0 + 10 - 40 * t), 35)], 9, 60, 1);
-    // touching from about 0.1 s on: it acts on (nearly) every frame after that
-    expect(r.acting / r.frames).toBeGreaterThan(0.85);
+    // touching from about 0.2 s on (the tip reaches the clay): it acts on every frame after that
+    expect(r.acting / r.frames).toBeGreaterThan(0.7);
     // and after the first touch, it never skips a frame
     const touched = sampled(lump, t => [c('a', 'push', Math.max(R0 - 6, R0 + 10 - 40 * t), 35)], 9, 60, 1);
     expect(touched.skippedAfterTouch).toBe(0);
@@ -275,10 +311,10 @@ describe('sculpting: hands passing in front of the form do nothing', () => {
   });
 
   it('a hand sweeping across the front of the form, from one side to the other, leaves no mark', () => {
-    for (const rpm of [0, 30]) {
+    for (const rpm of [0, 30]) for (const strength of [3, 20]) {
       const sweep: Frame[] = [];
       for (let x = 90; x >= -90; x -= 9) sweep.push(['8', '12', '16', '4'].map((k, n) => c(`right-${k}`, 'push', x + n * 4, 20 + n * 10)));
-      const { clay } = run(lump, sweep, {}, rpm); // 20 frames, 270 mm/s across
+      const { clay } = run(lump, sweep, { strength }, rpm); // 20 frames, 270 mm/s across
       expect(Math.abs(clayVolume(clay) - clayVolume(lump))).toBeLessThan(20);
       for (const deg of [0, 90, 180, 270]) expect(outerR(clay, deg, 35)).toBeGreaterThan(outerR(lump, deg, 35) - 0.6);
     }
@@ -286,14 +322,20 @@ describe('sculpting: hands passing in front of the form do nothing', () => {
 
   it('at a low tracking rate, a hand sweeping past still leaves no mark while it holds between samples', () => {
     // 9 Hz tracking, 60 fps: the hand jumps 30 mm every 111 ms and holds still in between
-    const { clay } = sampled(lump, t => [c('a', 'push', 90 - 270 * t, 35)], 9, 60, 0.7);
-    expect(claysEqual(clay, lump)).toBe(true);
+    for (const strength of [3, 20]) {
+      const { clay } = sampled(lump, t => [c('a', 'push', 90 - 270 * t, 35)], 9, 60, 0.7, { strength });
+      expect(claysEqual(clay, lump)).toBe(true);
+    }
   });
 
-  it('a finger that ends up deep inside the clay stops acting until it leaves', () => {
+  it('a pushing finger stays engaged as it presses in, but one that ends up far inside stops until it leaves', () => {
     const R0 = outerR(lump, 0, 35);
-    const frames: Frame[] = [[c('a', 'push', 80, 35)], ...Array.from({ length: 20 }, (_, k) => [c('a', 'push', R0 - k * 1.5, 35)])];
-    const r = run(lump, frames);
+    // pressing 15 mm in at 45 mm/s: it keeps shaping all the way (the clay is catching up)
+    const pressing = run(lump, [[c('a', 'push', 80, 35)], ...Array.from({ length: 11 }, (_, k) => [c('a', 'push', R0 - k * 1.5, 35)])]);
+    expect(pressing.last.acting.has('a')).toBe(true);
+    // in at 150 mm/s to 40 mm past the surface: far deeper than the clay can follow, so it is
+    // a hand in front of the form, not a finger in the clay
+    const r = run(lump, [[c('a', 'push', 80, 35)], ...Array.from({ length: 10 }, (_, k) => [c('a', 'push', R0 - k * 5, 35)])]);
     expect(r.last.states.get('a')).toBe('idle');
   });
 });
@@ -365,14 +407,14 @@ describe('sculpting: scoop, grab, palm', () => {
 });
 
 describe('every sculpted form exports as a closed solid', () => {
-  it.each([1, 2, 3, 4])('random session #%i (both hands, all tools, wheel on and off)', seed => {
+  it.each([[1, 8], [2, 8], [3, 8], [4, 8], [5, 20], [6, 20], [7, 20], [8, 20]])('random session #%i at strength %i (both hands, all tools, wheel on and off)', (seed, strength) => {
     let x = seed * 7919;
     const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     const kinds: ClayContact['kind'][] = ['push', 'push', 'scoop', 'grab', 'palm'];
     const start = seed % 2 ? lump : preset('cup', 'hollow');
     const clay = cloneClay(start);
     const memory: ClayMemory = new Map();
-    const params: ClayParams = { ...P, strength: 8, volume: 0.6, smooth: 1.5 };
+    const params: ClayParams = { ...P, strength, volume: 0.6, smooth: 1.5 };
     let angle = 0;
     const pos = [0, 1, 2].map(() => ({ x: rnd() * 160 - 80, y: rnd() * 120, kind: kinds[Math.floor(rnd() * 5)] }));
     for (let f = 0; f < 300; f++) {

@@ -35,8 +35,9 @@ export type ClayContact = {
 };
 
 export type ClayParams = {
-  /** per second: how fast the clay gives way to a touch. It also caps the speed: at most
-   *  4 x strength mm per second, for a push or a pinch. */
+  /** per second: how fast the clay gives way to a touch (a push closes this fraction of the
+   *  gap to the finger per second, exponentially; at most MAX_PUSH_MM_S). A pinch's clay
+   *  follows it at up to 4 x strength mm per second. */
   strength: number;
   /** radius of a pushing fingertip, mm */
   fingerMm: number;
@@ -63,6 +64,9 @@ type Memory = {
    *  the axis, up). A finger that has gone through a thin wall would find the clay behind it
    *  and push the wall back the other way: it must not. */
   dir: [number, number] | null;
+  /** a push: where it first touched, on the axis plane (mm), to measure how deep it has
+   *  pressed since (null with dir) */
+  touchAt: [number, number] | null;
   /** it changed the clay in the previous frame */
   touching: boolean;
   /** when it moved to where it is now, ms. Hand contacts move only when a tracking sample
@@ -84,6 +88,15 @@ const MAX_SUBSTEPS = 16;
 export const maxInsideMm = (r: number) => Math.min(10, Math.max(6, r));
 /** A contact moving faster than this (mm/s) is passing by, not shaping: it skips the frame. */
 export const PASSING_MM_S = 200;
+/** How far past a pushing fingertip the clay is moved, mm: the pad of the finger. The tip is
+ *  where the clay ends, as with real clay, not a sphere of finger size around it. */
+export const PUSH_REACH_MM = 1.5;
+/** A finger that is already pushing may be this far inside the surface before it counts as
+ *  gone through (a hand in front of the form): the clay is still catching up with it. */
+export const TOUCHING_DEEP_MM = 25;
+/** The fastest the clay moves under a push, mm/s: fast enough to keep up with a hand pressing
+ *  in, slow enough that one wild tracking sample can't gouge the form. */
+export const MAX_PUSH_MM_S = 150;
 /** How deep behind a pushed surface the clay moves as a whole (so a wall bends instead of
  *  thinning), and over how much more the motion fades out, mm. */
 const PUSH_DEPTH_MM = 10;
@@ -145,16 +158,17 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
     let state: ContactState;
     let ax = c.x, ay = c.y;
     let dir = prev?.dir ?? null;
+    let touchAt = prev?.touchAt ?? null;
     let touching = prev?.touching ?? false;
     if (c.kind === 'grab') {
       // a pinch grabs if it starts on or near clay; otherwise it waits until it is released
       state = prev ? prev.state : ed.anyClayNear(lx, c.y, lz, r) ? 'grab' : 'idle';
       if (prev) { ax = prev.ax; ay = prev.ay; }
     } else {
-      const deepAt = maxInsideMm(r) * (prev?.touching ? 2 : 1);
+      const deepAt = prev?.touching ? Math.max(TOUCHING_DEEP_MM, maxInsideMm(r)) : maxInsideMm(r);
       const lr = Math.hypot(lx, lz) || 1;
       const p = probe(clay, lx, c.y, lz, r, deepAt, dir ? [(dir[0] * lx) / lr, dir[1], (dir[0] * lz) / lr] : undefined);
-      if (p.sd === null && !p.inside) { dir = null; touching = false; } // clear of the clay: the next touch may come from anywhere
+      if (p.sd === null && !p.inside) { dir = null; touchAt = null; touching = false; } // clear of the clay: the next touch may come from anywhere
       if (p.deep) touching = false;
       const wasFree = prev?.state === 'free';
       // free: it has been clear of the clay (not inside it, and not within its own radius of
@@ -164,7 +178,7 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
       state = p.deep ? 'idle' : wasFree || c.trusted || clear ? 'free' : 'idle';
     }
     frame.states.set(c.id, state);
-    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touching, movedMs, passUntilMs };
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs };
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
 
@@ -192,17 +206,31 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
         const rr = Math.hypot(px, pz) || 1;
         const fixed: [number, number, number] | undefined = mem.dir
           ? [(mem.dir[0] * px) / rr, mem.dir[1], (mem.dir[0] * pz) / rr] : undefined;
-        const p = probe(clay, px, c.y, pz, r, maxInsideMm(r) * (prev?.touching ? 2 : 1), fixed);
+        const p = probe(clay, px, c.y, pz, r, prev?.touching ? Math.max(TOUCHING_DEEP_MM, maxInsideMm(r)) : maxInsideMm(r), fixed);
         if (p.sd === null || p.deep) continue;
-        const pen = r - p.sd; // how far the finger reaches past the surface
+        // how far the finger reaches past the surface: a fingertip (or the mouse) just past its
+        // tip; a palm, or a contact given a radius, over its whole radius
+        const reach = c.kind === 'push' && c.radiusMm === undefined ? PUSH_REACH_MM : r;
+        const pen = reach - p.sd;
         if (pen <= 0) continue;
         // the push direction on the axis plane: out from the axis (radial) and up
-        if (!mem.dir) mem.dir = [(p.n[0] * px + p.n[2] * pz) / rr, p.n[1]];
+        if (!mem.dir) { mem.dir = [(p.n[0] * px + p.n[2] * pz) / rr, p.n[1]]; mem.touchAt = [c.x, c.y]; }
         if (c.kind === 'scoop') {
           ed.carve(px, c.y, pz, r, 1 - Math.exp(-params.strength * sub), p.n, wallMin);
         } else {
-          const move = Math.min(pen * (1 - Math.exp(-params.strength * sub)), 4 * params.strength * sub);
-          const lost = ed.push(px, c.y, pz, p.n, p.sd, move, c.kind === 'palm' ? r * 1.2 : r * 1.6);
+          const move = Math.min(pen * (1 - Math.exp(-params.strength * sub)), MAX_PUSH_MM_S * sub);
+          // pressing deep into a thin wall spreads the push wider, so the dent's sides stay
+          // under about 30 degrees and the wall bends as a whole instead of stretching into a
+          // finger-shaped pocket and tearing. Solid clay takes a finger-sized dent.
+          const base = c.kind === 'palm' ? r * 1.2 : r * 1.6;
+          const sx0 = px + p.n[0] * p.sd, sy0 = c.y + p.n[1] * p.sd, sz0 = pz + p.n[2] * p.sd;
+          const thin = clayThickness(clay, sx0, sy0, sz0, p.n, THIN_WALL_MM) < THIN_WALL_MM;
+          const pressed = pressedMm(c, mem);
+          // moving a wall two cells thick far by resampling smears it away: past this a press
+          // on a thin wall counts as gone through, and leaves the wall bent
+          if (thin && pressed > THIN_PRESS_MM) continue;
+          const lateral = thin ? Math.max(base, 3 * (pressed + reach)) : base;
+          const lost = ed.push(px, c.y, pz, p.n, p.sd, move, lateral);
           // what the clay could not absorb comes back up as a bulge around the dent
           if (params.volume > 0 && lost > 0) {
             const sx = px + p.n[0] * p.sd, sy2 = c.y + p.n[1] * p.sd, sz2 = pz + p.n[2] * p.sd;
@@ -224,6 +252,28 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
   for (const [id, m] of memory) if (nowMs - m.seenMs > CLAY_FORGET_MS) memory.delete(id);
   frame.removedMm3 = (ed.removed / 255) * clay.cell ** 3;
   return frame;
+}
+
+/** Clay this thin behind a pushed surface is a wall, which must bend rather than be poked, mm. */
+const THIN_WALL_MM = 8;
+/** The farthest one press bends a thin wall in, mm (see the push). */
+const THIN_PRESS_MM = 6;
+
+/** How much clay there is behind a surface point along n, mm, up to `max`. */
+function clayThickness(c: Clay, x: number, y: number, z: number, n: [number, number, number], max: number): number {
+  const step = c.cell / 2;
+  for (let t = step; t <= max; t += step) {
+    if (densityAt(c, x + n[0] * t, y + n[1] * t, z + n[2] * t) <= ISO) return t;
+  }
+  return max;
+}
+
+/** How far a push has pressed in along its direction since it first touched, mm (>= 0). */
+function pressedMm(c: ClayContact, m: Memory): number {
+  if (!m.dir || !m.touchAt) return 0;
+  const out = Math.sign(c.x) || 1; // the radial direction on the axis plane
+  const d = (c.x - m.touchAt[0]) * out * m.dir[0] + (c.y - m.touchAt[1]) * m.dir[1];
+  return Math.max(0, d);
 }
 
 type Probe = {
