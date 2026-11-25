@@ -65,6 +65,12 @@ type Memory = {
   dir: [number, number] | null;
   /** it changed the clay in the previous frame */
   touching: boolean;
+  /** when it moved to where it is now, ms. Hand contacts move only when a tracking sample
+   *  arrives, so its speed is measured over the time between samples, not one frame. */
+  movedMs: number;
+  /** it moved fast (passing by) and counts as passing until then, ms: for as long as the move
+   *  took, so a hand sweeping past at a low tracking rate stays passing between samples */
+  passUntilMs: number;
 };
 export type ClayMemory = Map<string, Memory>;
 
@@ -126,7 +132,16 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
     const prev = m && same && nowMs - m.seenMs <= CLAY_FORGET_MS ? m : null;
     const lx = c.x * cos, lz = c.x * sin; // the contact in the clay's frame
     const r = c.radiusMm ?? (c.kind === 'scoop' ? params.scoopMm : c.kind === 'palm' ? params.palmMm : c.kind === 'grab' ? params.grabMm : params.fingerMm);
-    const passing = !!prev && dt > 0 && Math.hypot(c.x - prev.x, c.y - prev.y) / dt > PASSING_MM_S;
+    // speed over the time since the previous position: a contact that holds between tracking
+    // samples and then jumps has moved at jump / sample interval, not jump / frame
+    const moved = !!prev && (c.x !== prev.x || c.y !== prev.y);
+    let passUntilMs = prev?.passUntilMs ?? -Infinity;
+    if (prev && moved) {
+      const took = Math.max(dt * 1000, nowMs - prev.movedMs);
+      passUntilMs = Math.hypot(c.x - prev.x, c.y - prev.y) / (took / 1000) > PASSING_MM_S ? nowMs + took : -Infinity;
+    }
+    const passing = nowMs < passUntilMs;
+    const movedMs = !prev || moved ? nowMs : prev.movedMs;
     let state: ContactState;
     let ax = c.x, ay = c.y;
     let dir = prev?.dir ?? null;
@@ -149,7 +164,7 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
       state = p.deep ? 'idle' : wasFree || c.trusted || clear ? 'free' : 'idle';
     }
     frame.states.set(c.id, state);
-    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touching };
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touching, movedMs, passUntilMs };
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
 

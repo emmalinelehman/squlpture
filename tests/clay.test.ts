@@ -230,6 +230,35 @@ describe('sculpting: push moves clay, it never deletes it', () => {
   });
 });
 
+/** Run contacts given as a function of time, sampled like hand tracking: they change only
+ *  `trackHz` times a second and hold in between, while frames run at `fps`. Stopped wheel. */
+function sampled(start: Clay, at: (t: number) => Frame, trackHz: number, fps: number, seconds: number) {
+  const clay = cloneClay(start), memory: ClayMemory = new Map(), dt = 1 / fps;
+  let contacts = at(0), lastSample = 0, acting = 0, frames = 0, skippedAfterTouch = 0;
+  for (let f = 0; f * dt < seconds; f++) {
+    const t = f * dt;
+    if (t - lastSample >= 1 / trackHz - 1e-9) { lastSample = t; contacts = at(t); }
+    const r = sculpt(clay, contacts, memory, { dt, nowMs: t * 1000, angle: 0, prevAngle: 0, params: P });
+    frames++;
+    if (r.acting.size) acting++;
+    else if (acting > 0) skippedAfterTouch++;
+  }
+  return { clay, acting, frames, skippedAfterTouch };
+}
+
+describe('sculpting: the tracking rate', () => {
+  it('a slow press keeps acting between tracking samples (9 Hz tracking, 60 fps)', () => {
+    const R0 = outerR(lump, 0, 35);
+    // in from 10 mm outside at 40 mm/s to 6 mm past the surface, then hold
+    const r = sampled(lump, t => [c('a', 'push', Math.max(R0 - 6, R0 + 10 - 40 * t), 35)], 9, 60, 1);
+    // touching from about 0.1 s on: it acts on (nearly) every frame after that
+    expect(r.acting / r.frames).toBeGreaterThan(0.85);
+    // and after the first touch, it never skips a frame
+    const touched = sampled(lump, t => [c('a', 'push', Math.max(R0 - 6, R0 + 10 - 40 * t), 35)], 9, 60, 1);
+    expect(touched.skippedAfterTouch).toBe(0);
+  });
+});
+
 describe('sculpting: hands passing in front of the form do nothing', () => {
   it('a hand first seen in front of the form is ignored until it has been outside', () => {
     const r = run(lump, repeat([c('a', 'push', 10, 35)], 20));
@@ -253,6 +282,12 @@ describe('sculpting: hands passing in front of the form do nothing', () => {
       expect(Math.abs(clayVolume(clay) - clayVolume(lump))).toBeLessThan(20);
       for (const deg of [0, 90, 180, 270]) expect(outerR(clay, deg, 35)).toBeGreaterThan(outerR(lump, deg, 35) - 0.6);
     }
+  });
+
+  it('at a low tracking rate, a hand sweeping past still leaves no mark while it holds between samples', () => {
+    // 9 Hz tracking, 60 fps: the hand jumps 30 mm every 111 ms and holds still in between
+    const { clay } = sampled(lump, t => [c('a', 'push', 90 - 270 * t, 35)], 9, 60, 0.7);
+    expect(claysEqual(clay, lump)).toBe(true);
   });
 
   it('a finger that ends up deep inside the clay stops acting until it leaves', () => {
