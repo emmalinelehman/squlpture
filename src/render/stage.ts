@@ -64,8 +64,9 @@ export class Stage {
   private fit = { targetY: 1.2, distance: 7 };
   private view = { targetY: 1.2, distance: 7 };
   framingLocked = false;
-  /** performance fallback: render at 1x CSS pixels (jaggy on a Retina screen, so only then) */
-  private lowRes = false;
+  /** highest render resolution right now, as a multiple of CSS pixels (the app lowers it while
+   *  the camera runs, see GraphicsGovernor) */
+  private ratioCap = MAX_PIXEL_RATIO;
   private reframing = false;
   /** reduced motion (SPEC.md 8): the camera jumps to its new framing instead of easing */
   reducedMotion = false;
@@ -242,19 +243,20 @@ export class Stage {
     depth.visible = mesh.visible && valid && this.material.transparent;
   }
 
-  /** `simple`: translucent presets without transmission (while the camera runs, and in the
-   *  performance fallback). `lowRes`: render at 1x CSS pixels (the performance fallback only). */
-  setSimple(simple: boolean, lowRes = simple): void {
-    if (simple === this.simple && lowRes === this.lowRes) return;
+  /** `simple`: cheaper materials without transmission (while the camera runs, and in the
+   *  performance fallback). `ratio`: the highest render resolution, as a multiple of CSS pixels. */
+  setSimple(simple: boolean, ratio: number): void {
+    ratio = Math.min(MAX_PIXEL_RATIO, Math.max(1, ratio));
+    if (simple === this.simple && ratio === this.ratioCap) return;
     const look = simple !== this.simple;
     this.simple = simple;
-    this.lowRes = lowRes;
+    this.ratioCap = ratio;
     if (look) this.setLook(this.look);
     this.resize();
   }
 
   private pixelRatio(): number {
-    return this.lowRes ? 1 : Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
+    return Math.min(devicePixelRatio, this.ratioCap);
   }
 
   setSpinAngle(angle: number): void {

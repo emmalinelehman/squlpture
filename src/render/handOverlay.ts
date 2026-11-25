@@ -55,6 +55,8 @@ export class HandOverlay {
         }`,
       transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
     });
+    // drawn only over the box around the hands (setBox), not the whole screen: a full-screen
+    // pass every frame is real GPU time that hand tracking needs
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 8; // over the form and the draw preview, under the fingertip dots and strokes
@@ -78,10 +80,16 @@ export class HandOverlay {
     g.filter = 'none';
     g.fillStyle = '#000';
     g.fillRect(0, 0, w, h);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const hand of hands) {
       const pts = hand.landmarks.map(p => { const v = rawToView(p.x, p.y, fit); return { x: v.u * w, y: v.v * h }; });
       const size = Math.hypot(pts[9].x - pts[0].x, pts[9].y - pts[0].y);
       if (!(size > 1)) continue;
+      // the hand's box, grown by the stroke widths and the blur
+      for (const p of pts) {
+        x0 = Math.min(x0, p.x - size * 0.6); x1 = Math.max(x1, p.x + size * 0.6);
+        y0 = Math.min(y0, p.y - size * 0.6); y1 = Math.max(y1, p.y + size * 0.6);
+      }
       g.filter = `blur(${Math.max(1, size * 0.07).toFixed(1)}px)`;
       g.fillStyle = g.strokeStyle = '#fff';
       g.lineCap = g.lineJoin = 'round';
@@ -100,5 +108,22 @@ export class HandOverlay {
       }
     }
     this.mask.needsUpdate = true;
+    if (x1 > x0) this.setBox(x0 / w, y0 / h, x1 / w, y1 / h);
+    else this.active = false;
+  }
+
+  /** The quad covers the view from (u0, v0) to (u1, v1), as fractions of the view, v down. */
+  private setBox(u0: number, v0: number, u1: number, v1: number): void {
+    const c = (v: number) => Math.min(1, Math.max(0, v));
+    u0 = c(u0); v0 = c(v0); u1 = c(u1); v1 = c(v1);
+    const geo = this.mesh.geometry;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute, uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    // PlaneGeometry's corners: top left, top right, bottom left, bottom right
+    const corners = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+    corners.forEach(([u, v], i) => {
+      pos.setXY(i, u * 2 - 1, 1 - v * 2);
+      uv.setXY(i, u, 1 - v);
+    });
+    pos.needsUpdate = uv.needsUpdate = true;
   }
 }

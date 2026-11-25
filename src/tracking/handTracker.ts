@@ -96,6 +96,23 @@ export class HandTracker {
     void this.lm?.setOptions({ minHandPresenceConfidence: c, minTrackingConfidence: c });
   }
 
+  /** Run the model on the CPU even where the GPU works (safe graphics): it then takes nothing
+   *  from rendering on the GPU. Reloads the model if it is already loaded the other way. */
+  setPreferCpu(on: boolean): void {
+    if (on === this.preferCpu) return;
+    this.preferCpu = on;
+    if (!this.lm && !this.loading) return;
+    const video = this.video;
+    this.stop();
+    const old = this.lm;
+    this.lm = null;
+    this.loading = null;
+    this.state = 'idle';
+    void Promise.resolve(old?.close()).catch(() => {});
+    if (video) this.start(video);
+  }
+  private preferCpu = false;
+
   load(): Promise<void> {
     this.loading ??= this.doLoad();
     return this.loading;
@@ -149,7 +166,7 @@ export class HandTracker {
         minHandPresenceConfidence: this.confidence,
         minTrackingConfidence: this.confidence,
       });
-      if (this.opts.delegate === 'CPU') {
+      if (this.opts.delegate === 'CPU' || (this.preferCpu && this.opts.delegate !== 'GPU')) {
         this.lm = await make('CPU');
         this.delegate = 'CPU';
       } else {

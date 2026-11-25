@@ -30,3 +30,55 @@ export class FrameBudget {
     this.fired = false;
   }
 }
+
+/** Graphics levels while the camera runs, cheapest first. Hand tracking and rendering share
+ *  the GPU, and on an Intel Iris Plus Mac keeping it saturated reset it (and once hung the
+ *  whole machine), so the app starts low and only goes up while frames keep up. */
+export const GFX_LEVELS = [
+  { ratio: 1, fps: 30 },
+  { ratio: 1, fps: 60 },
+  { ratio: 1.25, fps: 60 },
+] as const;
+
+/** Picks the graphics level from how late frames arrive. Steps down after half a second of
+ *  late frames, and then never back up this session; steps up after 4 s of frames on time.
+ *  Pure: fed the time between rendered frames. */
+export class GraphicsGovernor {
+  level: number;
+  private avg = 1;
+  private lateS = 0;
+  private goodS = 0;
+  /** stepped down once: stay at or below this level */
+  private ceiling: number;
+
+  constructor(start = 1, private readonly max = GFX_LEVELS.length - 1) {
+    this.level = Math.min(start, max);
+    this.ceiling = max;
+  }
+
+  /** Feed the time since the last rendered frame. Returns true when the level changed. */
+  push(intervalMs: number): boolean {
+    if (!(intervalMs > 0) || intervalMs > 250) return false; // a paused tab or a hitch
+    const expected = 1000 / GFX_LEVELS[this.level].fps;
+    this.avg += (intervalMs / expected - this.avg) * 0.15; // how late, smoothed over a few frames
+    const s = intervalMs / 1000;
+    this.lateS = this.avg > 1.3 ? this.lateS + s : 0;
+    this.goodS = this.avg < 1.08 ? this.goodS + s : 0;
+    if (this.lateS >= 0.5 && this.level > 0) {
+      this.level--;
+      this.ceiling = this.level;
+      return this.settle();
+    }
+    if (this.goodS >= 4 && this.level < Math.min(this.max, this.ceiling)) {
+      this.level++;
+      return this.settle();
+    }
+    return false;
+  }
+
+  private settle(): true {
+    this.avg = 1;
+    this.lateS = this.goodS = 0;
+    return true;
+  }
+}

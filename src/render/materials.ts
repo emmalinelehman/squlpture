@@ -3,22 +3,30 @@
 
 import * as THREE from 'three';
 
-import { MATERIALS, type MaterialId } from './looks';
+import type { MaterialId } from './looks';
 
 export * from './looks';
 
-/** `simple` = the performance fallback (SPEC.md 5): the translucent presets without
- *  transmission, which costs an extra render of the scene every frame. */
+/** `simple`: while the camera runs, and in the performance fallback (SPEC.md 5). Hand tracking
+ *  shares the GPU, so every preset drops what costs most: transmission (an extra render of
+ *  the scene every frame), clearcoat, sheen, anisotropy and iridescence (each a second
+ *  lighting pass in the shader). Three.js only compiles those in when they are above 0. */
 export function makeMaterial(id: MaterialId, tint: string, simple = false): THREE.MeshPhysicalMaterial {
   const c = new THREE.Color(tint);
   let m: THREE.MeshPhysicalMaterial;
-  switch (simple && MATERIALS[id].translucent ? `${id}-simple` : id) {
+  switch (simple ? `${id}-simple` : id) {
     case 'resin-simple':
       // see-through like the resin preset, with soft, wide highlights
-      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.55, sheen: 0.6, sheenColor: c, sheenRoughness: 0.8, clearcoat: 0.15, clearcoatRoughness: 0.5, transparent: true, opacity: 0.62, envMapIntensity: 0.7 });
+      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.55, transparent: true, opacity: 0.62, envMapIntensity: 0.75 });
       break;
     case 'petg-simple':
-      m = new THREE.MeshPhysicalMaterial({ color: c.clone().lerp(new THREE.Color(0xffffff), 0.5), roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.04, transparent: true, opacity: 0.42 });
+      m = new THREE.MeshPhysicalMaterial({ color: c.clone().lerp(new THREE.Color(0xffffff), 0.5), roughness: 0.12, transparent: true, opacity: 0.42 });
+      break;
+    case 'silk-simple':
+      m = new THREE.MeshPhysicalMaterial({ color: c, metalness: 0.72, roughness: 0.3 });
+      break;
+    case 'glaze-simple':
+      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.3 });
       break;
     case 'resin':
       m = new THREE.MeshPhysicalMaterial({ color: c, transmission: 0.85, roughness: 0.5, thickness: 1.4, ior: 1.45, attenuationColor: c, attenuationDistance: 1.6, clearcoat: 0.15, clearcoatRoughness: 0.5, envMapIntensity: 0.8 });

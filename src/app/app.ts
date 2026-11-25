@@ -12,7 +12,7 @@ import { HandControl } from '../gestures/handControl';
 import { handContacts } from '../gestures/handContacts';
 import { Pen } from '../gestures/pen';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, stepSpin, togglePause, type Spin } from '../gestures/spin';
-import { BACKDROP, MAX_TIP_DOTS, type Stage, type Vec2 } from '../render/stage';
+import { BACKDROP, MAX_PIXEL_RATIO, MAX_TIP_DOTS, type Stage, type Vec2 } from '../render/stage';
 import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
 import { HandTracker } from '../tracking/handTracker';
@@ -26,7 +26,7 @@ import { ExportPanel } from '../ui/exportPanel';
 import { LookPanel } from '../ui/lookPanel';
 import { SettingsPanel } from '../ui/settingsPanel';
 import { validLook, type Look } from '../render/materials';
-import { FrameBudget } from '../render/frameBudget';
+import { FrameBudget, GFX_LEVELS, GraphicsGovernor } from '../render/frameBudget';
 import { History } from './history';
 import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
 import { Recorder, formatElapsed } from './recorder';
@@ -114,6 +114,14 @@ export class App {
   private frameMs = 16;
   private readonly frameBudget = new FrameBudget();
   private perfFallback = new URLSearchParams(location.search).get('perf') !== 'off';
+  /** safe graphics: 1x, 30 fps, cheap materials, hand tracking on the CPU. Turned on by itself
+   *  after the graphics card resets (main.ts), and kept until turned off in Settings: on an
+   *  Intel Iris Plus Mac a reset can come back and take the whole machine down. */
+  safeGraphics = readSafeGraphics();
+  /** while the camera runs: resolution and frame rate from how well frames keep up */
+  private governor = newGovernor(this.safeGraphics);
+  /** frames drawn per second at most; 0 = as many as the screen shows */
+  private maxFps = 0;
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
@@ -185,9 +193,6 @@ export class App {
     this.refreshStrokeStatus(); // strokes from the autosave
     this.refreshExtent();
     this.applyReducedMotion();
-    let safe = false;
-    try { safe = sessionStorage.getItem('squlpture.safeGraphics') === '1'; } catch { /* ignore */ }
-    if (safe) { this.simpleMaterial = true; this.lookPanel.sync(); }
     this.updateGraphics();
     this.backdrop = new VideoBackdrop(stage.scene, this.camera.video, new THREE.Color(BACKDROP));
     this.bindProject();
@@ -416,11 +421,18 @@ export class App {
   }
 
   /** Back to the full material after the performance fallback. The user chose looks over
-   *  speed, so it stays that way until the page is reloaded. */
+   *  speed, so it stays that way until the page is reloaded. The camera's own limits stay. */
   useFullQuality(): void {
-    try { sessionStorage.removeItem('squlpture.safeGraphics'); } catch { /* ignore */ }
     this.simpleMaterial = false;
     this.perfFallback = false;
+    this.updateGraphics();
+  }
+
+  /** Safe graphics on or off (Settings). Remembered per browser. */
+  setSafeGraphics(on: boolean): void {
+    this.safeGraphics = on;
+    try { if (on) localStorage.setItem(SAFE_KEY, '1'); else localStorage.removeItem(SAFE_KEY); } catch { /* not remembered */ }
+    this.governor = newGovernor(on);
     this.updateGraphics();
   }
 
@@ -431,13 +443,23 @@ export class App {
     this.updateGraphics();
   }
 
-  /** Simple material at 1x when the performance fallback is on, or while the camera runs
-   *  unless full graphics was chosen. Hand tracking and the transmission material share the
-   *  GPU; together they reset it on an Intel Iris Plus Mac, which can take the machine down. */
+  /** True while the camera runs with the camera's graphics limits (not full graphics). */
+  private get cameraLimits(): boolean {
+    return this.camera.state === 'live' && !this.fullGraphics;
+  }
+
+  /** Hand tracking and rendering share the GPU; kept saturated, an Intel Iris Plus Mac reset it
+   *  and once hung the machine. So while the camera runs: cheap materials, and the resolution
+   *  and frame rate the governor allows (1x at 60 fps to start, 1.25x only while frames keep
+   *  up, 30 fps if they don't). Safe graphics: 1x, 30 fps, tracking on the CPU. */
   private updateGraphics(): void {
-    // the simpler material while the camera runs, but at full resolution: 1x on a Retina screen
-    // looks jagged, and the simple material is cheap. 1x only in the performance fallback.
-    this.stage.setSimple(this.simpleMaterial || (this.camera.state === 'live' && !this.fullGraphics), this.simpleMaterial);
+    const level = GFX_LEVELS[this.governor.level];
+    const cam = this.cameraLimits;
+    const simple = this.safeGraphics || this.simpleMaterial || cam;
+    const ratio = this.safeGraphics || this.simpleMaterial ? 1 : cam ? level.ratio : MAX_PIXEL_RATIO;
+    this.maxFps = this.safeGraphics || cam ? level.fps : 0;
+    this.stage.setSimple(simple, ratio);
+    this.tracker.setPreferCpu(this.safeGraphics);
   }
 
   setTuning(t: Tuning): void {
@@ -454,9 +476,17 @@ export class App {
     this.tracker.setConfidence(t.trackConfidence);
   }
 
-  /** If frames stay over 25 ms for 2 s, render at 1x and draw translucent presets without transmission, and say so. */
+  /** While the camera runs, the governor sets resolution and frame rate. Otherwise: if frames
+   *  stay over 25 ms for 2 s, render at 1x without transmission, and say so. */
   private watchFrameTime(frameMs: number): void {
-    if (!this.perfFallback || this.simpleMaterial || document.hidden) return;
+    if (document.hidden) return;
+    if (this.cameraLimits && !this.safeGraphics) {
+      if (!this.perfFallback || !this.governor.push(frameMs)) return;
+      this.updateGraphics();
+      if (this.governor.level === 0) this.flash('Lowered the frame rate so the graphics chip keeps up.', 5000);
+      return;
+    }
+    if (!this.perfFallback || this.simpleMaterial) return;
     if (!this.frameBudget.push(frameMs)) return;
     this.simpleMaterial = true;
     this.updateGraphics();
@@ -843,6 +873,8 @@ export class App {
     let last = performance.now();
     let first = true;
     this.stage.renderer.setAnimationLoop(now => {
+      // a frame rate cap: skip screen refreshes until a frame is due
+      if (this.maxFps && !first && now - last < 1000 / this.maxFps - 4) return;
       const dt = Math.min((now - last) / 1000, 0.05);
       if (!first) { this.watchFrameTime(now - last); this.frameMs += (now - last - this.frameMs) * 0.1; }
       last = now;
@@ -909,6 +941,17 @@ export class App {
 }
 
 const AUTOSAVE_KEY = 'squlpture.autosave';
+/** set by main.ts when the graphics card resets; cleared only from Settings */
+export const SAFE_KEY = 'squlpture.safeGraphics';
+
+function readSafeGraphics(): boolean {
+  try { return localStorage.getItem(SAFE_KEY) === '1' || sessionStorage.getItem(SAFE_KEY) === '1'; } catch { return false; }
+}
+
+/** Safe graphics: held at 1x and 30 fps. Otherwise 1x at 60 fps to start, up to 1.25x. */
+function newGovernor(safe: boolean): GraphicsGovernor {
+  return safe ? new GraphicsGovernor(0, 0) : new GraphicsGovernor(1);
+}
 
 function readAutosave(): Project | null {
   try {
