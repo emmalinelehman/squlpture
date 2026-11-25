@@ -31,7 +31,7 @@ import { History } from './history';
 import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
 import { Recorder, formatElapsed } from './recorder';
 import { PROJECT_EXT, parseProject, serializeProject, type Project } from './project';
-import { tuningValue, validTuning, type Tuning } from './tuning';
+import { tuningValue, storedTuning, validTuning, type Tuning } from './tuning';
 import { TuningPanel } from '../ui/tuningPanel';
 import { DebugOverlay } from '../ui/debugOverlay';
 import { PerfRecorder } from './perfRecorder';
@@ -487,7 +487,7 @@ export class App {
 
   setTuning(t: Tuning): void {
     this.tuning = t;
-    try { localStorage.setItem(TUNING_KEY, JSON.stringify(t)); } catch { /* not remembered */ }
+    try { localStorage.setItem(TUNING_KEY, JSON.stringify(storedTuning(t))); } catch { /* not remembered */ }
     this.applyTuning();
   }
 

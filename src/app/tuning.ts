@@ -35,10 +35,10 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'Presence and tracking confidence. Lower keeps hands through fast moves, higher drops doubtful ones.' },
   { key: 'spinRpm', group: 'Spin', label: 'Start speed', min: 5, max: 90, step: 5, def: 30, unit: 'rpm',
     help: 'Speed the wheel runs at when the app starts.' },
-  { key: 'strength', group: 'Shaping', label: 'Strength', min: 0.5, max: 15, step: 0.25, def: 3, unit: '/s',
-    help: 'How fast the clay gives way to a touch, and how fast it can move (4 x this, mm/s). One pass of the wheel changes it a little.' },
+  { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 20, unit: '/s',
+    help: 'How fast the clay gives way to a touch. At 20 it keeps up with a hand pressing in, and a finger on the spinning wheel cuts most of its depth in one pass. Lower = stiffer clay.' },
   { key: 'fingerMm', group: 'Shaping', label: 'Finger size', min: 3, max: 16, step: 0.5, def: 7, unit: 'mm',
-    help: 'Radius of a pushing fingertip. Bigger = wider, softer dents.' },
+    help: 'Radius of the dent a fingertip makes. The clay moves only where the tip reaches; bigger = wider, softer dents.' },
   { key: 'scoopMm', group: 'Shaping', label: 'Scoop size', min: 3, max: 20, step: 0.5, def: 9, unit: 'mm',
     help: 'Radius of a curled finger, which digs clay out.' },
   { key: 'palmMm', group: 'Shaping', label: 'Palm size', min: 10, max: 40, step: 1, def: 22, unit: 'mm',
@@ -60,6 +60,14 @@ export const TUNING_DEFS: TuningDef[] = [
 
 export type Tuning = Record<TuningKey, number>;
 
+/** Bumped when a value's meaning or default changes: saved values of the keys changed after
+ *  the version they were saved with are dropped, so the new default applies. */
+export const TUNING_VERSION = 2;
+const CHANGED_IN: Record<number, TuningKey[]> = {
+  // 2026-11-25: strength 3 -> 20, the clay now keeps up with a hand (sculpting feel)
+  2: ['strength'],
+};
+
 const DEFS = Object.fromEntries(TUNING_DEFS.map(d => [d.key, d])) as Record<TuningKey, TuningDef>;
 
 export function tuningDef(key: TuningKey): TuningDef {
@@ -74,11 +82,20 @@ export function defaultTuning(): Tuning {
 export function validTuning(raw: unknown): Tuning {
   const t = defaultTuning();
   if (!raw || typeof raw !== 'object') return t;
+  const saved = (raw as { _v?: unknown })._v;
+  const from = typeof saved === 'number' ? saved : 1;
+  const stale = new Set(Object.entries(CHANGED_IN).flatMap(([v, keys]) => (Number(v) > from ? keys : [])));
   for (const d of TUNING_DEFS) {
+    if (stale.has(d.key)) continue;
     const v = (raw as Record<string, unknown>)[d.key];
     if (typeof v === 'number' && Number.isFinite(v)) t[d.key] = clampTo(d, v);
   }
   return t;
+}
+
+/** Tuning as it is saved: the values and the version they were saved with. */
+export function storedTuning(t: Tuning): Record<string, number> {
+  return { ...t, _v: TUNING_VERSION };
 }
 
 export function clampTo(d: TuningDef, v: number): number {
