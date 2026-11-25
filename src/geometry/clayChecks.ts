@@ -1,9 +1,11 @@
 // Printability checks and readouts for free-form clay (SPEC.md 6.2). Warnings never block a
 // download; a watertight failure is a bug.
 
+import { strokeVolume, type AirStroke, type StrokeStatus } from './airStroke';
 import type { Check, Report } from './checks';
-import { ISO, clayBounds, clayVolume, type Clay } from './clay';
+import { ISO, clayVolume, type Clay } from './clay';
 import type { PrinterProfile } from './printers';
+import { solidBox } from './solid';
 
 const fmt = (x: number) => x.toFixed(0);
 
@@ -15,9 +17,12 @@ export function baseArea(c: Clay): number {
   return n * c.cell ** 2;
 }
 
-/** Everything except watertightness, which needs the export mesh (the worker checks it). */
-export function runClayChecks(clay: Clay, printer: PrinterProfile, watertight: Check): Report {
-  const b = clayBounds(clay);
+/** Everything except watertightness, which needs the export mesh (the worker checks it).
+ *  `strokes` and `statuses`: the drawn strokes and which of them print; only those that
+ *  print count toward the size and volume. */
+export function runClayChecks(clay: Clay, printer: PrinterProfile, watertight: Check, strokes: AirStroke[] = [], statuses: StrokeStatus[] = []): Report {
+  const printing = strokes.filter((_, i) => statuses[i]?.valid);
+  const b = solidBox(clay, printing);
   const checks: Check[] = [watertight];
   const width = b ? b.max[0] - b.min[0] : 0, depth = b ? b.max[2] - b.min[2] : 0, height = b ? b.max[1] : 0;
   const bed = printer.build;
@@ -35,7 +40,16 @@ export function runClayChecks(clay: Clay, printer: PrinterProfile, watertight: C
     detail: area === 0 ? 'Nothing touches the bed: it needs supports or a flat spot'
       : baseOk ? `About ${fmt(across)} mm across, on the bed` : `Small base (about ${fmt(across)} mm across): may tip or come loose`,
   });
-  const volumeCm3 = clayVolume(clay) / 1000;
+  if (strokes.length > 0) {
+    const left = statuses.filter(s => !s.valid);
+    checks.push({
+      id: 'strokes', label: 'Strokes join the form', status: left.length ? 'warn' : 'pass',
+      detail: left.length === 0 ? `All ${strokes.length} ${strokes.length === 1 ? 'stroke prints' : 'strokes print'}, merged with the form`
+        : `${left.length} of ${strokes.length} left out of the print: ${[...new Set(left.map(s => s.reason))].join('; ')}`,
+    });
+  }
+  // overlaps with the form are counted twice: a slight overestimate
+  const volumeCm3 = (clayVolume(clay) + printing.reduce((v, s) => v + strokeVolume(s), 0)) / 1000;
   return {
     checks,
     readouts: { heightMm: height, maxWidthMm: widest, wallMm: null, volumeCm3, grams: volumeCm3 * printer.density, materialLabel: printer.materialLabel },

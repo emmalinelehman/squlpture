@@ -1,7 +1,7 @@
 // Draw mode: air strokes recorded in the spinning frame, their solids, which ones print, snapping.
 import { describe, expect, it } from 'vitest';
 import {
-  PRINTERS, axisToClay, buildStroke, checkStrokes, clayFromShape, polylineLength, presetShape, snapStroke, strokeFrames, strokeSdf,
+  PRINTERS, axisToClay, buildStroke, checkStrokes, clayFromShape, polylineLength, presetShape, previewStatus, snapStroke, strokeFrames, strokeSdf,
   touchesClay, type StrokeKind,
 } from '../src/geometry';
 
@@ -121,6 +121,18 @@ describe('which strokes print', () => {
     const r = 36.4 + 2.3;
     const graze = stroke(line([r, 30, -20], [r, 30, 20]));
     expect(touchesClay(lump, graze)).toBe(false);
+  });
+});
+
+describe('the preview while drawing', () => {
+  it('agrees with the full check for a stroke into the form, one off a printing stroke, a loose one and a thin one', () => {
+    const post = stroke(line([30, 50, 0], [30, 150, 0]));
+    const cases = [stroke(heldWhileSpinning(36, 35, 1)), stroke(line([31, 130, 0], [80, 140, 0])), stroke(line([70, 120, 0], [90, 140, 0])),
+      stroke(heldWhileSpinning(36, 35, 1), 'line', 0.8)];
+    for (const s of cases) {
+      const full = checkStrokes(lump, [post, s], printer.minWallMm)[1];
+      expect(previewStatus(lump, [post], s, printer.minWallMm).valid).toBe(full.valid);
+    }
   });
 });
 

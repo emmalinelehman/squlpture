@@ -200,3 +200,19 @@ body.reduce-motion * { transition: none !important; }
 .status .stopped[hidden] { display: none; }
 .status .stopped svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
 .status .stopped .how { color: var(--dim); font-weight: 400; font-size: 13px; }
+
+/* draw mode: the pen's shape and thickness, only while drawing */
+.drawbar { display: flex; align-items: center; gap: 6px; }
+.drawbar[hidden] { display: none; }
+.drawbar .thick { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: var(--chip); border-radius: 11px; }
+.drawbar .thick input { width: 96px; }
+.drawbar .thick output { width: 52px; font-variant-numeric: tabular-nums; color: var(--ink); font-size: 13px; }
+.drawbar .thick output.bad { color: #ff8a80; }
+/* strokes that won't print: why, and a snap button for a loose one */
+.status .stroke-note { pointer-events: auto; align-self: flex-start; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; max-width: 420px;
+  padding: 8px 10px 8px 12px; border-radius: 10px; background: rgba(255, 90, 78, 0.16); border: 1px solid rgba(255, 90, 78, 0.55);
+  color: #ffd2cd; font-size: 13px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.status .stroke-note[hidden] { display: none; }
+.status .stroke-note .actions { display: flex; align-items: center; gap: 8px; }
+.status .stroke-note .how { color: var(--dim); }
+.status .stroke-note kbd { font-size: 11px; opacity: 0.6; margin-left: 4px; }

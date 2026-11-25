@@ -5,14 +5,11 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Line2 } from 'three/examples/jsm/lines/Line2.js';
-import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
-import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { shapeOutline, type Clay, type PrinterProfile, type SampleBox, type Shape } from '../geometry';
+import type { AirStroke, Clay, SampleBox } from '../geometry';
 import { CHUNK_CELLS, buildChunkGeometry } from './clayGeometry';
-import { buildDisplayGeometry } from './formGeometry';
 import { HandOverlay } from './handOverlay';
 import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
+import { buildStrokeGeometry, paintStroke } from './strokeGeometry';
 
 export const SCENE_SCALE = 0.024; // scene units per mm
 /** Highest render resolution, as a multiple of CSS pixels. A Retina screen at 2x is four times
@@ -42,17 +39,22 @@ export class Stage {
   private readonly depthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   /** the user's hands, drawn over the form (render/handOverlay.ts) */
   readonly hands = new HandOverlay();
-  /** draw mode: a translucent preview of the form the stroke would make */
-  private ghostMesh: THREE.Mesh | null = null;
-  private readonly ghostMat = new THREE.MeshStandardMaterial({ color: 0xb49cff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 0.5 });
+  /** drawn strokes, in the form's frame so they spin with it; one mesh each */
+  private readonly strokeMeshes = new Map<AirStroke, { mesh: THREE.Mesh; depth: THREE.Mesh; valid: boolean }>();
+  /** the stroke being drawn */
+  private live: { mesh: THREE.Mesh; depth: THREE.Mesh; stroke: AirStroke | null } | null = null;
+  /** a stroke that won't print: strong red with a slow pulse (still with reduced motion), so
+   *  it reads at a glance even against a pink form */
+  private readonly invalidMat = new THREE.MeshStandardMaterial({
+    color: 0xff3b30, emissive: 0xff2a1a, emissiveIntensity: 0.5, roughness: 0.45, transparent: true, opacity: 0.85, vertexColors: true,
+  });
+  private pulseS = 0;
   private look: Look = DEFAULT_LOOK;
   private simple = false;
   private material = makeMaterial(DEFAULT_LOOK.material, DEFAULT_LOOK.tint);
   private readonly cursor: THREE.Group;
   private readonly cursorMat: THREE.MeshBasicMaterial;
   private readonly glowMat: THREE.SpriteMaterial;
-  /** the stroke being drawn and its mirror image, which together show the silhouette */
-  private readonly strokeLines: Line2[];
   /** a glow dot per fingertip contact, pooled */
   private readonly tipDots: THREE.Sprite[] = [];
   private readonly raycaster = new THREE.Raycaster();
@@ -108,15 +110,6 @@ export class Stage {
     this.cursor.visible = false;
     this.scene.add(this.cursor);
 
-    this.strokeLines = [0.95, 0.35].map(opacity => {
-      const mat = new LineMaterial({ color: 0xb49cff, linewidth: 3, transparent: true, opacity, depthTest: false });
-      const line = new Line2(new LineGeometry(), mat);
-      line.renderOrder = 9;
-      line.visible = false;
-      line.frustumCulled = false;
-      this.scene.add(line);
-      return line;
-    });
 
     for (let i = 0; i < MAX_TIP_DOTS; i++) {
       const dot = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: 0xeceef1, depthTest: false, transparent: true, blending: THREE.AdditiveBlending }));
@@ -128,19 +121,6 @@ export class Stage {
     this.scene.add(this.hands.mesh);
     this.resize();
     addEventListener('resize', () => this.resize());
-  }
-
-  /** The stroke being drawn on the axis plane (mm), shown with its mirror image. null hides it. */
-  setStroke(points: Vec2[] | null): void {
-    const show = !!points && points.length >= 2;
-    this.strokeLines.forEach((line, k) => {
-      line.visible = show;
-      if (!show) return;
-      const flat: number[] = [];
-      for (const p of points!) flat.push((k === 0 ? p.x : -p.x) * SCENE_SCALE, p.y * SCENE_SCALE, 0);
-      line.geometry.dispose();
-      line.geometry = new LineGeometry().setPositions(flat);
-    });
   }
 
   /** A glow dot for each fingertip contact on the axis plane (mm): faint when free, bright
@@ -198,25 +178,6 @@ export class Stage {
     this.fitTo(heightMm, maxRadiusMm);
   }
 
-  /** Draw mode preview: the form a stroke would make, translucent over the real one and
-   *  spinning with it. null hides it. */
-  setGhost(shape: Shape | null, printer: PrinterProfile): void {
-    if (!shape) {
-      if (this.ghostMesh) this.ghostMesh.visible = false;
-      return;
-    }
-    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 64, null);
-    if (this.ghostMesh) {
-      this.ghostMesh.geometry.dispose();
-      this.ghostMesh.geometry = geo;
-      this.ghostMesh.visible = true;
-    } else {
-      this.ghostMesh = new THREE.Mesh(geo, this.ghostMat);
-      this.ghostMesh.renderOrder = 7;
-      this.form.add(this.ghostMesh);
-    }
-  }
-
   /** Material preset and tint (SPEC.md 5). */
   setLook(look: Look): void {
     this.look = look;
@@ -226,6 +187,59 @@ export class Stage {
       mesh.material = this.material;
       depth.visible = mesh.visible && this.material.transparent;
     }
+    for (const m of this.strokeMeshes.values()) this.styleStroke(m.mesh, m.depth, m.valid);
+    if (this.live) this.styleStroke(this.live.mesh, this.live.depth, this.live.mesh.material !== this.invalidMat);
+  }
+
+  /** The drawn strokes, each with whether it prints (those that don't are red). Only strokes
+   *  that are new since the last call are built. */
+  setStrokes(items: { stroke: AirStroke; valid: boolean }[]): void {
+    const keep = new Set(items.map(i => i.stroke));
+    for (const [s, m] of this.strokeMeshes) {
+      if (keep.has(s)) continue;
+      this.form.remove(m.mesh, m.depth);
+      m.mesh.geometry.dispose();
+      this.strokeMeshes.delete(s);
+    }
+    for (const { stroke, valid } of items) {
+      let m = this.strokeMeshes.get(stroke);
+      if (!m) {
+        const geo = buildStrokeGeometry(stroke);
+        m = { mesh: new THREE.Mesh(geo, this.material), depth: new THREE.Mesh(geo, this.depthMat), valid };
+        m.depth.renderOrder = -1;
+        this.form.add(m.depth, m.mesh);
+        this.strokeMeshes.set(stroke, m);
+      }
+      m.valid = valid;
+      this.styleStroke(m.mesh, m.depth, valid);
+    }
+  }
+
+  /** The stroke being drawn, and whether it would print as it is now. null hides it. */
+  setLiveStroke(stroke: AirStroke | null, valid: boolean): void {
+    if (!stroke) {
+      if (this.live) this.live.mesh.visible = this.live.depth.visible = false;
+      return;
+    }
+    if (!this.live) {
+      const geo = new THREE.BufferGeometry();
+      this.live = { mesh: new THREE.Mesh(geo, this.material), depth: new THREE.Mesh(geo, this.depthMat), stroke: null };
+      this.live.depth.renderOrder = -1;
+      this.form.add(this.live.depth, this.live.mesh);
+    }
+    if (this.live.stroke !== stroke) {
+      this.live.mesh.geometry.dispose();
+      this.live.mesh.geometry = this.live.depth.geometry = buildStrokeGeometry(stroke);
+      this.live.stroke = stroke;
+    }
+    this.live.mesh.visible = true;
+    this.styleStroke(this.live.mesh, this.live.depth, valid);
+  }
+
+  private styleStroke(mesh: THREE.Mesh, depth: THREE.Mesh, valid: boolean): void {
+    mesh.material = valid ? this.material : this.invalidMat;
+    paintStroke(mesh.geometry, !valid); // hazard stripes: unmistakable whatever the form's color
+    depth.visible = mesh.visible && valid && this.material.transparent;
   }
 
   /** `simple`: translucent presets without transmission (while the camera runs, and in the
@@ -247,11 +261,14 @@ export class Stage {
     this.spin.rotation.y = angle;
   }
 
-  /** Cursor on the axis plane, in mm. null hides it. */
-  setCursor(p: Vec2 | null, color = 0xffffff, active = false): void {
+  /** Cursor on the axis plane, in mm. null hides it. `sizeMm`: show the dot this wide (the
+   *  pen's stroke thickness); the default dot otherwise. */
+  setCursor(p: Vec2 | null, color = 0xffffff, active = false, sizeMm: number | null = null): void {
     this.cursor.visible = !!p;
     if (!p) return;
     this.cursor.position.set(p.x * SCENE_SCALE, p.y * SCENE_SCALE, 0);
+    // the dot's radius is 0.035 scene units
+    this.cursor.children[1].scale.setScalar(sizeMm === null ? 1 : Math.max(0.4, (sizeMm / 2) * SCENE_SCALE / 0.035));
     this.cursorMat.color.set(color);
     this.glowMat.color.set(color);
     this.glowMat.opacity = active ? 0.95 : 0.45;
@@ -276,7 +293,7 @@ export class Stage {
   }
 
   /** Frame the form again even while framing is locked: for changes that replace the form
-   *  (a preset, undo, an opened project, a finished stroke), which may not fit the old view. */
+   *  (a preset, undo, an opened project), which may not fit the old view. */
   reframe(): void {
     this.reframing = true;
   }
@@ -299,7 +316,6 @@ export class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    for (const line of this.strokeLines) line.material.resolution.set(w, h);
   }
 
   render(dt: number, immediateFrame = false): void {
@@ -315,6 +331,8 @@ export class Stage {
     this.camera.position.set(0, this.view.targetY + Math.sin(tilt) * this.view.distance, Math.cos(tilt) * this.view.distance);
     this.camera.lookAt(0, this.view.targetY, 0);
     this.hands.mesh.visible = this.hands.active;
+    this.pulseS = (this.pulseS + dt) % 1000;
+    this.invalidMat.emissiveIntensity = this.reducedMotion ? 0.5 : 0.3 + 0.35 * (0.5 + 0.5 * Math.sin(this.pulseS * Math.PI * 2 * 0.7));
     this.renderer.render(this.scene, this.camera);
   }
 }

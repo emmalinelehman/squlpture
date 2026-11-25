@@ -8,7 +8,7 @@ import type { PrinterProfile } from './printers';
 import type { Shape } from './shape';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'pending';
-export type CheckId = 'watertight' | 'wall' | 'overhang' | 'fits' | 'base';
+export type CheckId = 'watertight' | 'wall' | 'overhang' | 'fits' | 'base' | 'strokes';
 export type Check = { id: CheckId; label: string; status: CheckStatus; detail: string };
 
 export type Readouts = {

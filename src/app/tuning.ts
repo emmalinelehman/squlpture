@@ -6,7 +6,7 @@ export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
   | 'spinRpm'
   | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
-  | 'drawSmoothMm' | 'drawBlendMm' | 'penPoint';
+  | 'drawSmoothMm' | 'ribbonWidthMm' | 'penPoint';
 
 export type TuningDef = {
   key: TuningKey;
@@ -51,8 +51,8 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'Smoothing where a finger pushes, so tracking noise never leaves the clay rough.' },
   { key: 'drawSmoothMm', group: 'Draw', label: 'Stroke smoothing', min: 0, max: 15, step: 0.5, def: 4, unit: 'mm',
     help: 'Smooths hand jitter out of a drawn stroke.' },
-  { key: 'drawBlendMm', group: 'Draw', label: 'Stroke blend', min: 0, max: 40, step: 1, def: 12, unit: 'mm',
-    help: 'A partial stroke blends into the form over this distance at its ends.' },
+  { key: 'ribbonWidthMm', group: 'Draw', label: 'Ribbon width', min: 4, max: 40, step: 1, def: 12, unit: 'mm',
+    help: 'How wide a ribbon is. Its thickness is the Draw bar\u2019s thickness.' },
   { key: 'penPoint', group: 'Draw', label: 'Pen', min: 0, max: 1, step: 1, def: 0,
     choices: [{ value: 0, label: 'Pinch' }, { value: 1, label: 'Point' }],
     help: 'Draw while pinching, or while pointing the index finger.' },

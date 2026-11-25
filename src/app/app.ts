@@ -3,9 +3,10 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clayBounds, clayEnvelope, clayLimits, claysEqual, cloneClay, drawOnClay, exportFileName,
-  presetClay, sculpt, strokeOnEnvelope,
-  type Clay, type ClayContact, type ClayMemory, type PresetId, type PrinterId, type PrinterProfile, type SampleBox, type SculptFrame, type Shape, type ToolKind,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, axisToClay, buildStroke, checkStrokes, clayBounds, claysEqual, cloneClay, exportFileName,
+  presetClay, previewStatus, sculpt, snapStroke, solidBox,
+  type AirStroke, type Clay, type ClayContact, type ClayMemory, type PresetId, type PrinterId, type PrinterProfile, type SampleBox, type SculptFrame,
+  type StrokeKind, type StrokeStatus, type ToolKind,
 } from '../geometry';
 import { HandControl } from '../gestures/handControl';
 import { handContacts } from '../gestures/handContacts';
@@ -42,10 +43,23 @@ const MESH_EVERY_MS = 30;
 const UNDO_STEPS = 40;
 /** with the wheel stopped, an arrow key turns the form this far, radians */
 const JOG = Math.PI / 12;
-/** the ghost preview of a stroke is rebuilt this often while drawing, ms */
-const GHOST_EVERY_MS = 80;
-/** stroke and pen cursor color */
+/** the stroke in progress is rebuilt and checked this often while drawing, ms */
+const PREVIEW_EVERY_MS = 50;
+/** the pen eases toward the tracked hand over about this long, s: tracking runs slower than
+ *  the screen, and while the form spins the stroke is sampled every frame */
+const PEN_EASE_S = 0.04;
+/** after sculpting, which strokes print is checked again at most this often, ms */
+const STATUS_EVERY_MS = 250;
+/** stroke thickness range and steps (the [ and ] keys), mm */
+const THICK_MIN = 0.6, THICK_MAX = 12;
+/** pen cursor color */
 const DRAW_COLOR = 0xb49cff;
+const BRUSH_KEY = 'squlpture.brush';
+
+/** What undo steps through: the clay and the drawn strokes. */
+type Model = { clay: Clay; strokes: AirStroke[] };
+const modelsEqual = (a: Model, b: Model) =>
+  a.strokes.length === b.strokes.length && a.strokes.every((s, i) => s === b.strokes[i]) && claysEqual(a.clay, b.clay);
 /** a touch session (one undo step) ends after this long without a change, ms */
 const TOUCH_SESSION_MS = 400;
 const TUNING_KEY = 'squlpture.tuning';
@@ -70,7 +84,16 @@ export class App {
   private drag: { kind: ToolKind; point: Vec2; pointerId: number } | null = null;
   private hover: Vec2 | null = null;
 
-  readonly history = new History<Clay>(claysEqual, UNDO_STEPS);
+  readonly history = new History<Model>(modelsEqual, UNDO_STEPS);
+  /** lines and ribbons drawn in the air, in the clay's frame (geometry/airStroke.ts) */
+  strokes: AirStroke[] = [];
+  /** which strokes print, and why not */
+  strokeStatus: StrokeStatus[] = [];
+  /** the clay version the stroke statuses were checked against */
+  private statusVersion = -1;
+  private lastStatusMs = 0;
+  /** the pen: line or ribbon, and its thickness, remembered per browser */
+  brush: { kind: StrokeKind; thicknessMm: number } = validBrush(readJson(BRUSH_KEY));
   private readonly exportPanel: ExportPanel;
   private readonly lookPanel: LookPanel;
   private readonly settingsPanel: SettingsPanel;
@@ -104,12 +127,15 @@ export class App {
   /** a touch session is one undo step: open from the first change until 400 ms without one */
   private touchOpen = false;
   private lastTouchMs = 0;
-  /** draw mode (prompts/02 Step 4): sketch one side of the form; touch shaping is off */
+  /** draw mode: pinch and draw lines and ribbons in the air; touch shaping is off */
   drawMode = false;
   private readonly pen = new Pen();
-  /** the stroke in progress, on the axis plane in mm, and who is drawing it */
-  private stroke: { owner: Side | 'mouse'; points: Vec2[]; previewMs: number; envelope: Shape } | null = null;
-  /** where the pen would draw right now (the pinch or fingertip of a hand), for the cursor */
+  /** the stroke in progress: who draws it, the raw pen path in the clay frame (mm), and the
+   *  latest preview of it */
+  private stroke: { owner: Side | 'mouse'; raw: number[]; previewMs: number; preview: AirStroke | null; valid: boolean } | null = null;
+  /** where the tracked hand's pen is (the pinch or fingertip), on the axis plane, mm */
+  private penTarget: Vec2 | null = null;
+  /** the pen as drawn: eased toward penTarget every frame */
   private penPos: Vec2 | null = null;
   /** the form was turned with the arrow keys this frame (for the walkthrough) */
   private turned = false;
@@ -139,6 +165,7 @@ export class App {
       this.look = saved.look;
     }
     this.clay = saved?.clay ?? presetClay(this.preset, this.printer.minOpeningMm);
+    this.strokes = saved?.strokes ?? [];
     this.refreshExtent();
     this.spin = newSpin(idleRpm(this.reducedMotion, this.tuning.spinRpm));
     this.bindSpin();
@@ -155,6 +182,8 @@ export class App {
     for (const p of panels) p.onOpen = () => { for (const q of panels) if (q !== p) q.toggle(false, false); };
     this.applyTuning();
     this.stage.setLook(this.look);
+    this.refreshStrokeStatus(); // strokes from the autosave
+    this.refreshExtent();
     this.applyReducedMotion();
     let safe = false;
     try { safe = sessionStorage.getItem('squlpture.safeGraphics') === '1'; } catch { /* ignore */ }
@@ -190,7 +219,80 @@ export class App {
   }
 
   get project(): Project {
-    return { clay: this.clay, printer: this.printer.id, preset: this.preset, look: this.look };
+    return { clay: this.clay, strokes: this.strokes, printer: this.printer.id, preset: this.preset, look: this.look };
+  }
+
+  /** The current clay and strokes as an undo step. `copy`: copy the clay, for a step taken
+   *  while the clay itself stays in use (it is sculpted in place). */
+  private model(copy = false): Model {
+    return { clay: copy ? cloneClay(this.clay) : this.clay, strokes: this.strokes };
+  }
+
+  /** Replace the clay and strokes (undo, redo, presets, opened projects). */
+  private setModel(m: Model): void {
+    if (m.clay !== this.clay) {
+      const same = claysEqual(m.clay, this.clay);
+      this.clay = m.clay;
+      this.touchMemory.clear();
+      if (!same) { this.clayDirty = 'all'; this.refreshExtent(); this.stage.reframe(); }
+    }
+    this.setStrokes(m.strokes);
+  }
+
+  /** The strokes changed (a new one, a snap, undo). */
+  private setStrokes(strokes: AirStroke[]): void {
+    this.strokes = strokes;
+    this.afterClayChange();
+    this.refreshStrokeStatus();
+    this.refreshExtent();
+  }
+
+  /** Check which strokes print, and show them so. */
+  private refreshStrokeStatus(): void {
+    this.strokeStatus = checkStrokes(this.clay, this.strokes, this.printer.minWallMm);
+    this.statusVersion = this.clayVersion;
+    this.lastStatusMs = performance.now();
+    this.stage.setStrokes(this.strokes.map((stroke, i) => ({ stroke, valid: this.strokeStatus[i].valid })));
+    this.exportPanel?.markDirty();
+    this.syncStrokeNote();
+  }
+
+  /** The strokes that print. */
+  private get printing(): AirStroke[] {
+    return this.strokes.filter((_, i) => this.strokeStatus[i]?.valid);
+  }
+
+  /** The newest stroke that won't print, if any. */
+  private latestProblem(): { index: number; status: StrokeStatus } | null {
+    for (let i = this.strokes.length - 1; i >= 0; i--) if (!this.strokeStatus[i]?.valid) return { index: i, status: this.strokeStatus[i] };
+    return null;
+  }
+
+  /** The note under the hint: how many strokes won't print and why, with a snap button for a
+   *  loose one. */
+  private syncStrokeNote(): void {
+    const note = $<HTMLDivElement>('strokeNote');
+    const bad = this.strokeStatus.filter(s => !s.valid).length;
+    const latest = this.latestProblem();
+    note.hidden = !latest;
+    if (!latest) return;
+    $('strokeWhy').textContent = `${bad === 1 ? 'A stroke won\u2019t print' : `${bad} strokes won\u2019t print`}: ${latest.status.reason}.`;
+    const snappable = latest.status.problem !== 'thin';
+    $<HTMLButtonElement>('snapBtn').hidden = !snappable;
+    $('strokeHow').textContent = snappable ? 'or undo' : `${navigator.platform.startsWith('Mac') ? '\u2318' : 'Ctrl+'}Z to undo`;
+  }
+
+  /** Bend the newest loose stroke's nearer end onto the nearest surface. Undoable. */
+  snapLatest(): void {
+    this.endDrag(); // a stroke in progress ends first, so it can be the one snapped
+    const latest = this.latestProblem();
+    if (!latest || latest.status.problem === 'thin') return;
+    const snapped = snapStroke(this.clay, this.printing, this.strokes[latest.index]);
+    if (!snapped) { this.flash('There is no surface to snap that stroke to.'); return; }
+    this.history.record(this.model(true));
+    this.setStrokes(this.strokes.map((s, i) => (i === latest.index ? snapped : s)));
+    if (!this.strokeStatus[latest.index].valid) this.flash('Snapped, but it still doesn\u2019t reach far enough in. Snap again or undo.', 4000);
+    else this.flash('Snapped to the surface.', 2000);
   }
 
   /** The last session autosaves to localStorage shortly after each change (SPEC.md 7). */
@@ -218,13 +320,13 @@ export class App {
     const r = parseProject(text);
     if (!r.ok) return r.error;
     this.endDrag();
-    this.history.record(this.clay);
+    this.history.record(this.model());
     this.printer = PRINTERS[r.project.printer];
     this.preset = r.project.preset;
     this.presetSelect.value = this.preset;
     this.setLook(r.project.look);
     this.lookPanel.sync();
-    this.setClay(r.project.clay);
+    this.setModel({ clay: r.project.clay, strokes: r.project.strokes });
     return '';
   }
 
@@ -362,16 +464,6 @@ export class App {
     this.flash('Switched to a simpler material to keep motion smooth.', 6000);
   }
 
-  /** Replace the whole form (a preset, undo, an opened project, a finished stroke). */
-  setClay(clay: Clay): void {
-    this.clay = clay;
-    this.clayDirty = 'all';
-    this.touchMemory.clear();
-    this.afterClayChange();
-    this.refreshExtent();
-    this.stage.reframe();
-  }
-
   /** Some samples of the clay changed in place. */
   private clayEdited(box: SampleBox): void {
     const d = this.clayDirty;
@@ -389,9 +481,10 @@ export class App {
     this.scheduleAutosave();
   }
 
-  /** Measure the form and frame it (the camera only moves when it is not locked). */
+  /** Measure the form and the strokes that print, and frame them (the camera only moves when
+   *  it is not locked). */
   private refreshExtent(): void {
-    const b = clayBounds(this.clay);
+    const b = this.strokes.length ? solidBox(this.clay, this.printing) : clayBounds(this.clay);
     this.extent = b
       ? { height: b.max[1], radius: Math.max(Math.abs(b.min[0]), b.max[0], Math.abs(b.min[2]), b.max[2]) }
       : { height: 20, radius: 20 };
@@ -403,35 +496,37 @@ export class App {
     if (id === this.printer.id) return;
     this.printer = PRINTERS[id];
     this.lookPanel.sync();
+    this.refreshStrokeStatus(); // the minimum thickness changed
     if (this.showOverhangs) this.clayDirty = 'all';
     this.exportPanel.markDirty();
     this.scheduleAutosave();
   }
 
-  /** Load a starting shape. Undoable. */
+  /** Load a starting shape, with no strokes. Undoable. */
   loadPreset(id: PresetId): void {
     this.endDrag();
-    this.history.record(this.clay);
+    this.history.record(this.model());
     this.preset = id;
     this.presetSelect.value = id;
-    this.setClay(presetClay(id, this.printer.minOpeningMm));
+    this.setModel({ clay: presetClay(id, this.printer.minOpeningMm), strokes: [] });
   }
 
-  /** Back to the current starting shape. Undoable. */
+  /** Back to the current starting shape, strokes cleared. Undoable. */
   reset(): void {
     this.loadPreset(this.preset);
   }
 
+  /** Undo the last change: a touch session, a stroke, a snap, a preset. */
   undo(): void {
     this.endDrag();
-    const c = this.history.undo(this.clay);
-    if (c) this.setClay(c);
+    const m = this.history.undo(this.model());
+    if (m) this.setModel(m);
   }
 
   redo(): void {
     this.endDrag();
-    const c = this.history.redo(this.clay);
-    if (c) this.setClay(c);
+    const m = this.history.redo(this.model());
+    if (m) this.setModel(m);
   }
 
   private bindHistory(): void {
@@ -510,14 +605,13 @@ export class App {
       this.touchMemory.delete('mouse'); // each drag is classified from where it starts
       this.drag = { kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : 'push', point: p, pointerId: e.pointerId };
       this.hover = p;
-      if (this.drawMode && !this.stroke) this.beginStroke('mouse', p); // a drag is a stroke
+      if (this.drawMode && !this.stroke) this.beginStroke('mouse'); // a drag is a stroke
     });
     canvas.addEventListener('pointermove', e => {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
       this.hover = p;
       if (this.drag && p && e.pointerId === this.drag.pointerId) {
         this.drag.point = p;
-        if (this.stroke?.owner === 'mouse') this.addStrokePoint(p);
       }
     });
     const end = (e: PointerEvent) => {
@@ -532,8 +626,9 @@ export class App {
   private endTouch(): void {
     if (!this.touchOpen) return;
     this.touchOpen = false;
-    this.history.commit(this.clay);
+    this.history.commit(this.model());
     this.refreshExtent();
+    if (this.strokes.length) this.refreshStrokeStatus();
   }
 
   /** Show a short message in the corner for a few seconds. */
@@ -557,55 +652,89 @@ export class App {
     this.finishStroke(false);
     this.endDrag();
     this.pen.reset();
-    this.penPos = null;
+    this.penPos = this.penTarget = null;
     this.drawMode = on;
-    const b = $<HTMLButtonElement>('drawBtn');
-    b.setAttribute('aria-pressed', String(on));
+    $<HTMLButtonElement>('drawBtn').setAttribute('aria-pressed', String(on));
+    $('drawBar').hidden = !on;
+  }
+
+  /** Line or ribbon, and thickness (the draw bar, B, [ and ]). Remembered per browser. */
+  setBrush(b: Partial<{ kind: StrokeKind; thicknessMm: number }>): void {
+    this.brush = validBrush({ ...this.brush, ...b });
+    try { localStorage.setItem(BRUSH_KEY, JSON.stringify(this.brush)); } catch { /* not remembered */ }
+    this.syncBrush();
+    if (this.stroke) this.stroke.previewMs = 0; // show the change on the stroke being drawn
+  }
+
+  private syncBrush(): void {
+    for (const b of $('brushSeg').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === this.brush.kind));
+    const input = $<HTMLInputElement>('thickness');
+    if (document.activeElement !== input) input.value = String(this.brush.thicknessMm);
+    const min = this.printer.minWallMm, t = this.brush.thicknessMm;
+    $('thicknessOut').textContent = `${t.toFixed(1)} mm`;
+    $('thicknessOut').classList.toggle('bad', t < min - 1e-9);
+    $('thicknessOut').title = t < min - 1e-9 ? `Thinner than this printer can print (${min} mm)` : '';
   }
 
   private bindDraw(): void {
     $('drawBtn').addEventListener('click', () => this.setDrawMode(!this.drawMode));
+    $('brushSeg').addEventListener('click', e => {
+      const k = (e.target as HTMLElement).closest('button')?.dataset.k;
+      if (k === 'line' || k === 'ribbon') this.setBrush({ kind: k });
+    });
+    const input = $<HTMLInputElement>('thickness');
+    input.min = String(THICK_MIN);
+    input.max = String(THICK_MAX);
+    input.addEventListener('input', () => this.setBrush({ thicknessMm: Number(input.value) }));
+    $('snapBtn').addEventListener('click', () => this.snapLatest());
+    this.syncBrush();
     addEventListener('keydown', e => {
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key.toLowerCase() === 'd') this.setDrawMode(!this.drawMode);
+      const k = e.key.toLowerCase();
+      if (k === 'd') this.setDrawMode(!this.drawMode);
       else if (e.key === 'Escape' && this.drawMode && !this.recorder.recording) this.setDrawMode(false);
+      else if (k === 'n' && !e.shiftKey) this.snapLatest();
+      else if (this.drawMode && k === 'b') this.setBrush({ kind: this.brush.kind === 'line' ? 'ribbon' : 'line' });
+      else if (this.drawMode && (e.key === '[' || e.key === ']')) {
+        const t = this.brush.thicknessMm, step = t < 2 || (t === 2 && e.key === '[') ? 0.2 : 0.5;
+        this.setBrush({ thicknessMm: t + (e.key === ']' ? step : -step) });
+      }
     });
   }
 
-  private addStrokePoint(p: Vec2): void {
-    const pts = this.stroke?.points;
-    if (!pts) return;
-    const last = pts[pts.length - 1];
-    if (Math.hypot(p.x - last.x, p.y - last.y) > 0.5) pts.push({ ...p });
+  private beginStroke(owner: Side | 'mouse'): void {
+    this.stroke = { owner, raw: [], previewMs: 0, preview: null, valid: false };
   }
 
-  private beginStroke(owner: Side | 'mouse', p: Vec2): void {
-    this.stroke = { owner, points: [{ ...p }], previewMs: 0, envelope: clayEnvelope(this.clay) };
+  /** One frame of the stroke in progress: record where the pen is in the clay's frame. While
+   *  the form spins this runs every frame even if the pen holds still, so the stroke wraps. */
+  private sampleStroke(p: Vec2): void {
+    if (!this.stroke) return;
+    const [x, y, z] = axisToClay(p.x, p.y, this.spin.angle);
+    const r = this.stroke.raw, n = r.length;
+    if (n >= 3 && Math.hypot(x - r[n - 3], y - r[n - 2], z - r[n - 1]) < 0.4) return;
+    r.push(x, y, z);
   }
 
-  /** The round shape the stroke in progress would make of the form's outline, or null if it
-   *  is too short to mean anything. */
-  private strokeShape(): Shape | null {
+  /** The stroke in progress as a stroke, with the current brush, or null while too short. */
+  private strokeNow(): AirStroke | null {
     if (!this.stroke) return null;
-    return strokeOnEnvelope(this.stroke.envelope, this.stroke.points, {
-      limits: clayLimits(this.clay), smoothMm: this.tuning.drawSmoothMm, blendMm: this.tuning.drawBlendMm,
-    });
+    const ribbon = this.brush.kind === 'ribbon';
+    return buildStroke(this.stroke.raw, this.brush.kind, this.brush.thicknessMm,
+      ribbon ? Math.max(this.brush.thicknessMm, this.tuning.ribbonWidthMm) : this.brush.thicknessMm, this.tuning.drawSmoothMm);
   }
 
-  /** End the stroke in progress. Applied, the heights it covers become a round solid of the
-   *  drawn outline, as one undo step; the rest of the form keeps what was sculpted. */
+  /** End the stroke in progress. Kept, it is one undo step, whether it prints or not; a stroke
+   *  that won't print is shown red with the reason, and a loose one can be snapped. */
   private finishStroke(apply: boolean): void {
     if (!this.stroke) return;
-    const { envelope, points } = this.stroke;
-    const drawn = apply ? this.strokeShape() : null;
+    const s = apply ? this.strokeNow() : null;
+    const raw = this.stroke.raw;
     this.stroke = null;
-    this.stage.setStroke(null);
-    this.stage.setGhost(null, this.printer);
-    if (!drawn) { if (apply && points.length > 3) this.flash('That stroke was too short to change the form.'); return; }
-    const next = drawOnClay(this.clay, envelope, drawn);
-    if (claysEqual(next, this.clay)) return;
-    this.history.record(this.clay);
-    this.setClay(next);
+    this.stage.setLiveStroke(null, false);
+    if (!s) { if (apply && raw.length > 9) this.flash('That stroke was too short to keep.'); return; }
+    this.history.record(this.model(true));
+    this.setStrokes([...this.strokes, s]);
   }
 
   /** Draw mode, once per tracking frame: the first hand to make the pen pose owns the stroke
@@ -620,13 +749,36 @@ export class App {
     const owner = this.stroke && this.stroke.owner !== 'mouse' ? this.stroke.owner : null;
     const side = owner ?? SIDES.find(s => read(s)?.on) ?? SIDES.find(s => read(s)) ?? null;
     const hand = side ? read(side) : null;
-    this.penPos = hand?.point ?? null;
+    this.penTarget = hand?.point ?? null;
+    if (!this.penTarget) this.penPos = null;
     if (this.stroke?.owner === 'mouse') return;
     const on = !!hand?.on && !!hand.point;
     const ev = this.pen.update(on, this.tracker.sampleMs);
-    if (ev.started && side && hand?.point) this.beginStroke(side, hand.point);
+    if (ev.started && side && hand?.point) { this.penPos = { ...hand.point }; this.beginStroke(side); }
     else if (ev.ended) this.finishStroke(true);
-    else if (ev.down && on) this.addStrokePoint(hand!.point!); // only while the pose is really held
+  }
+
+  /** Every frame in draw mode: ease the pen, sample the stroke, refresh its preview. */
+  private updateDraw(dt: number, now: number): void {
+    if (this.penTarget) {
+      const k = 1 - Math.exp(-dt / PEN_EASE_S);
+      this.penPos = this.penPos
+        ? { x: this.penPos.x + (this.penTarget.x - this.penPos.x) * k, y: this.penPos.y + (this.penTarget.y - this.penPos.y) * k }
+        : { ...this.penTarget };
+    }
+    const st = this.stroke;
+    if (st) {
+      const p = st.owner === 'mouse' ? this.drag?.point : this.penPos;
+      if (p) this.sampleStroke(p);
+      if (now - st.previewMs >= PREVIEW_EVERY_MS) {
+        st.previewMs = now;
+        st.preview = this.strokeNow();
+        st.valid = !!st.preview && previewStatus(this.clay, this.printing, st.preview, this.printer.minWallMm).valid;
+        this.stage.setLiveStroke(st.preview, st.valid);
+      }
+    }
+    // the pen: the mouse while it is in use, else the hand's pinch or fingertip; as wide as the stroke
+    this.stage.setCursor(this.drag?.point ?? this.penPos ?? this.hover, st && !st.valid && st.preview ? 0xff5a4e : DRAW_COLOR, !!st, this.brush.thicknessMm);
   }
 
   /** Once per tracking frame: classify each hand and turn it into touch contacts on the axis
@@ -636,7 +788,7 @@ export class App {
     if (this.camera.state !== 'live' || !v.videoWidth) {
       this.handControl.clear();
       this.contacts = [];
-      this.penPos = null;
+      this.penPos = this.penTarget = null;
       if (this.stroke && this.stroke.owner !== 'mouse') { this.finishStroke(true); this.pen.reset(); }
       return;
     }
@@ -675,7 +827,7 @@ export class App {
       dt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle,
       params: { strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth },
       // the undo snapshot: the clay as it was before this session's first change
-      beforeChange: () => { if (!this.touchOpen) { this.history.begin(cloneClay(this.clay)); this.touchOpen = true; } },
+      beforeChange: () => { if (!this.touchOpen) { this.history.begin(this.model(true)); this.touchOpen = true; } },
     });
     this.prevAngle = this.spin.angle;
     if (frame.changed) {
@@ -717,13 +869,7 @@ export class App {
     this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0 || !!this.stroke;
     this.stage.setFingertips(this.drawMode ? [] : this.contacts.filter(c => c.kind !== 'palm').slice(0, MAX_TIP_DOTS).map(c => ({ x: c.x, y: c.y, active: frame.acting.has(c.id) })));
     if (this.drawMode) {
-      // the pen: the mouse while it is in use, else the hand's pinch or fingertip
-      this.stage.setCursor(this.drag?.point ?? this.penPos ?? this.hover, DRAW_COLOR, !!this.stroke);
-      if (this.stroke && now - this.stroke.previewMs >= GHOST_EVERY_MS) {
-        this.stroke.previewMs = now;
-        this.stage.setStroke(this.stroke.points);
-        this.stage.setGhost(this.strokeShape(), this.printer);
-      }
+      this.updateDraw(dt, now);
     } else {
       this.stage.setCursor(this.drag?.point ?? this.hover, 0xffffff, !!this.drag); // mouse only
     }
@@ -734,7 +880,7 @@ export class App {
     this.turned = false;
 
     this.hint.textContent = now < this.notice.until ? this.notice.text
-      : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw one side of the form. D or Esc when done.`
+      : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw in the air. Strokes must touch the form. [ ] thickness, B line or ribbon, D when done.`
       : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);
@@ -749,6 +895,7 @@ export class App {
         return `${r!.side}: ${r!.gesture} (pinch ${r!.features.pinchRatio.toFixed(2)})${extra ? ' ' + extra : ''}`;
       }).join('  '),
     });
+    if (this.strokes.length && this.statusVersion !== this.clayVersion && now - this.lastStatusMs >= STATUS_EVERY_MS) this.refreshStrokeStatus();
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;
@@ -771,6 +918,13 @@ function readAutosave(): Project | null {
   } catch {
     return null;
   }
+}
+
+/** A saved brush, or the default (a 4 mm line). */
+function validBrush(v: unknown): { kind: StrokeKind; thicknessMm: number } {
+  const o = (v ?? {}) as { kind?: unknown; thicknessMm?: unknown };
+  const t = typeof o.thicknessMm === 'number' && Number.isFinite(o.thicknessMm) ? o.thicknessMm : 4;
+  return { kind: o.kind === 'ribbon' ? 'ribbon' : 'line', thicknessMm: Math.round(Math.min(THICK_MAX, Math.max(THICK_MIN, t)) * 10) / 10 };
 }
 
 function readJson(key: string): unknown {

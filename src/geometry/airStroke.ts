@@ -352,9 +352,14 @@ export function checkStrokes(clay: Clay, strokes: AirStroke[], minThicknessMm: n
   });
 }
 
-/** The status a stroke in progress would have, given strokes that already print. */
+/** The status a stroke in progress would have, given the strokes that already print: cheap
+ *  enough to run many times a second while drawing. */
 export function previewStatus(clay: Clay, printing: AirStroke[], s: AirStroke, minThicknessMm: number): StrokeStatus {
-  return checkStrokes(clay, [...printing, s], minThicknessMm)[printing.length];
+  if (s.thicknessMm < minThicknessMm - 1e-9) return { valid: false, problem: 'thin', reason: `Too thin to print: ${mm(s.thicknessMm)}, needs at least ${mm(minThicknessMm)}` };
+  if (touchesClay(clay, s)) return { valid: true, problem: null, reason: '' };
+  const field = new StrokeField(printing, 0.5), hit = new Set<number>();
+  if (!field.empty && forInnerPoints(s, (x, y, z) => { field.strokesAt(x, y, z, -1, hit); return hit.size > 0; })) return { valid: true, problem: null, reason: '' };
+  return { valid: false, problem: 'floating', reason: 'Not touching the form' };
 }
 
 /** Where the nearest surface is from a point: the form's, found by searching the clay grid,
@@ -431,4 +436,21 @@ export function snapStroke(clay: Clay, printing: AirStroke[], s: AirStroke): Air
 export function strokeVolume(s: AirStroke): number {
   const ht = halfThickness(s), core = coreHalf(s);
   return polylineLength(s.points) * (Math.PI * ht * ht + 4 * ht * core) + (4 / 3) * Math.PI * ht ** 3;
+}
+
+/** A stroke in a project file: points rounded to 0.01 mm. */
+export type PackedStroke = { kind: StrokeKind; t: number; w: number; p: number[] };
+
+export function packStroke(s: AirStroke): PackedStroke {
+  return { kind: s.kind, t: s.thicknessMm, w: s.widthMm, p: Array.from(s.points, v => Math.round(v * 100) / 100) };
+}
+
+/** A stroke back from a file, or null if it is damaged. */
+export function unpackStroke(v: unknown): AirStroke | null {
+  const o = v as Partial<PackedStroke> | null;
+  if (!o || typeof o !== 'object' || (o.kind !== 'line' && o.kind !== 'ribbon')) return null;
+  const ok = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+  if (!ok(o.t, 0.1, 50) || !ok(o.w, o.t, 200) || !Array.isArray(o.p)) return null;
+  if (o.p.length < 6 || o.p.length % 3 !== 0 || o.p.length > MAX_POINTS * 3 || !o.p.every(x => ok(x, -2000, 2000))) return null;
+  return { kind: o.kind, thicknessMm: o.t, widthMm: o.kind === 'line' ? o.t : o.w, points: Float64Array.from(o.p) };
 }

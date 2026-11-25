@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseProject, serializeProject, type Project } from '../src/app/project';
 import {
-  PRINTERS, checkWatertight, clayBounds, clayMesh, claysEqual, cloneClay, insideClay, packClay, presetClay, presetShape, sculpt, unpackClay,
+  PRINTERS, buildStroke, checkWatertight, clayBounds, clayMesh, claysEqual, cloneClay, insideClay, packClay, presetClay, presetShape, sculpt, unpackClay,
   type ClayMemory,
 } from '../src/geometry';
 import { DEFAULT_LOOK } from '../src/render/looks';
@@ -16,7 +16,8 @@ const clay = presetClay('cup', resin.minOpeningMm);
     sculpt(clay, [{ id: 'a', kind: 'push', x: f === 0 ? 90 : 28, y: 45 }], memory, { dt: 1 / 30, nowMs: f * 33, angle: 0, prevAngle: 0, params });
   }
 }
-const project: Project = { clay, printer: 'resin', preset: 'cup', look: { material: 'petg', tint: '#ffb15a' } };
+const strokes = [buildStroke([30, 40, 0, 50, 60, 5, 70, 65, -3], 'ribbon', 2.4, 10, 0)!, buildStroke([0, 70, 30, 0, 100, 30], 'line', 4, 4, 0)!];
+const project: Project = { clay, strokes, printer: 'resin', preset: 'cup', look: { material: 'petg', tint: '#ffb15a' } };
 
 function parsed(text: string): Project {
   const r = parseProject(text);
@@ -31,6 +32,28 @@ describe('project files (SPEC.md 7)', () => {
     expect(p.preset).toBe('cup');
     expect(p.look).toEqual(project.look);
     expect(claysEqual(p.clay, clay)).toBe(true);
+    expect(p.strokes.map(s => [s.kind, s.thicknessMm, s.widthMm])).toEqual([['ribbon', 2.4, 10], ['line', 4, 4]]);
+    for (let k = 0; k < 2; k++) {
+      expect(p.strokes[k].points.length).toBe(strokes[k].points.length);
+      p.strokes[k].points.forEach((v, i) => expect(v).toBeCloseTo(strokes[k].points[i], 2));
+    }
+  });
+
+  it('a version 2 file (clay, no strokes) opens with no strokes', () => {
+    const o = JSON.parse(serializeProject(project));
+    delete o.strokes;
+    const p = parsed(JSON.stringify({ ...o, version: 2 }));
+    expect(p.strokes).toEqual([]);
+    expect(claysEqual(p.clay, clay)).toBe(true);
+  });
+
+  it('rejects damaged strokes', () => {
+    const o = JSON.parse(serializeProject(project));
+    for (const bad of [null, 'x', { kind: 'blob', t: 2, w: 2, p: [0, 0, 0, 1, 1, 1] }, { kind: 'line', t: -1, w: 2, p: [0, 0, 0, 1, 1, 1] },
+      { kind: 'line', t: 2, w: 2, p: [0, 0, 0, 1, 1] }, { kind: 'ribbon', t: 4, w: 2, p: [0, 0, 0, 1, 1, 1] }, { kind: 'line', t: 2, w: 2, p: [0, 0, 'a', 1, 1, 1] }]) {
+      expect(parseProject(JSON.stringify({ ...o, strokes: [bad] })).ok).toBe(false);
+    }
+    expect(parseProject(JSON.stringify({ ...o, strokes: 'none' })).ok).toBe(false);
   });
 
   it('packs small enough for the browser autosave', () => {

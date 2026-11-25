@@ -1,12 +1,15 @@
 // Export panel (SPEC.md 6.2): printer, checks, readouts, STL download.
 // Sits at the right edge so it never covers the form.
 
-import { PRINTERS, cloneClay, pendingWatertight, runClayChecks, type Check, type Clay, type PrinterId, type PrinterProfile, type Report } from '../geometry';
+import { PRINTERS, cloneClay, pendingWatertight, runClayChecks, type AirStroke, type Check, type Clay, type PrinterId, type PrinterProfile, type Report, type StrokeStatus } from '../geometry';
 import type { ExportRequest, ExportResponse } from '../app/exportWorker';
 
 export type ExportPanelHost = {
   readonly clay: Clay;
-  /** goes up every time the clay changes (it is edited in place) */
+  /** the drawn strokes, and which of them print */
+  readonly strokes: AirStroke[];
+  readonly strokeStatus: StrokeStatus[];
+  /** goes up every time the clay or the strokes change (the clay is edited in place) */
   readonly clayVersion: number;
   readonly printer: PrinterProfile;
   setPrinter(id: PrinterId): void;
@@ -84,7 +87,7 @@ export class ExportPanel {
       clearTimeout(this.debounce);
       this.debounce = window.setTimeout(() => this.checkWatertight(), 350);
     }
-    this.render(runClayChecks(clay, printer, this.watertight));
+    this.render(runClayChecks(clay, printer, this.watertight, this.host.strokes, this.host.strokeStatus));
   }
 
   private render({ checks, readouts: r }: Report): void {
@@ -116,7 +119,9 @@ export class ExportPanel {
 
   private send(wantSTL: boolean): Promise<ExportResponse> {
     const id = ++this.reqId;
-    const req: ExportRequest = { id, clay: cloneClay(this.host.clay), wantSTL, time: Date.now() };
+    const { strokes, strokeStatus } = this.host;
+    const printing = strokes.filter((_, i) => strokeStatus[i]?.valid);
+    const req: ExportRequest = { id, clay: cloneClay(this.host.clay), strokes: printing, wantSTL, time: Date.now() };
     const w = this.getWorker();
     return new Promise(resolve => {
       const onMsg = (e: MessageEvent<ExportResponse>) => {

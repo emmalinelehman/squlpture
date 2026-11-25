@@ -12,6 +12,7 @@
     <div class="err" id="err" role="alert">squlpture needs WebGL (3D graphics), which this browser has turned off. If it worked a moment ago, the browser switched it off after a graphics crash: quit the browser completely, open it again and reload. Your shape is saved.</div>
     <div class="status" id="status">
       <span id="stopped" class="stopped" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10" /></svg>Stopped <span class="how">Space to spin</span></span><span id="hint" aria-live="polite"></span>
+      <div class="stroke-note" id="strokeNote" role="status" hidden><span id="strokeWhy"></span><span class="actions"><button type="button" class="btn small" id="snapBtn" title="Bend the stroke's nearer end onto the nearest surface (N)">Snap to surface <kbd>N</kbd></button><span class="how" id="strokeHow">or undo</span></span></div>
       <div class="hands" id="hands" hidden>
         <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
         <span id="handsMsg" aria-live="polite"></span>
@@ -32,7 +33,14 @@
     <div class="rec" id="recDot" role="status" hidden><span id="recTime">0:00</span><span class="how">V or Esc to stop</span></div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
       <button type="button" class="btn icon" id="camToggle" aria-pressed="false" aria-label="Turn camera on" title="Turn camera on (C)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h7.5a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5zM13 9l4.5-2.5v7L13 11" /></svg></button>
-      <button type="button" class="btn" id="drawBtn" aria-pressed="false" title="Draw one side of the form (D)">Draw</button>
+      <button type="button" class="btn" id="drawBtn" aria-pressed="false" title="Draw lines and ribbons in the air (D)">Draw</button>
+      <div class="drawbar" id="drawBar" role="group" aria-label="Pen" hidden>
+        <div class="seg" id="brushSeg" aria-label="Stroke shape">
+          <button type="button" data-k="line" title="Round line (B toggles)">Line</button>
+          <button type="button" data-k="ribbon" title="Flat ribbon (B toggles)">Ribbon</button>
+        </div>
+        <label class="thick" title="Thickness ([ and ])"><span class="visually-hidden">Thickness</span><input type="range" id="thickness" step="0.2" /><output id="thicknessOut" for="thickness"></output></label>
+      </div>
       <select id="preset" class="btn" aria-label="Starting shape"></select>
       <div class="seg" aria-label="History">
         <button type="button" id="undo" class="icon" title="Undo (⌘Z / Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5L3 9l4 4M3.5 9H12a5 5 0 0 1 0 10h-2" /></svg></button>
