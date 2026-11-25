@@ -273,6 +273,19 @@ describe('sculpting: it feels like clay (the default strength)', () => {
     expect(claysEqual(near, lump)).toBe(true);
   });
 
+  it('an open palm presses the top down over a fraction of a second, not all at once', () => {
+    const top = topAt(lump, 0, 0);
+    // the palm comes down to 8 mm into the top (its 22 mm radius reaches 30 mm below its center)
+    const path: Frame[] = [[c('a', 'palm', 0, 150)]];
+    for (let y = 140; y >= top + 14; y -= 4) path.push([c('a', 'palm', 0, y)]);
+    const after = (frames: number) => topAt(run(lump, [...path, ...repeat([c('a', 'palm', 0, top + 14)], frames)], FEEL).clay, 0, 0);
+    const [arrived, eighth, two] = [0, 4, 60].map(f => top - after(f));
+    expect(arrived).toBeLessThan(5); // not all at once on arrival (8 mm reach)
+    expect(eighth).toBeGreaterThan(arrived); // it keeps giving
+    expect(two).toBeGreaterThan(7); // and gets there
+    expect(two).toBeLessThan(9);
+  });
+
   it('on a stopped form, the dent follows a finger pressing in at 60 mm/s within a few mm', () => {
     const R0 = outerR(lump, 0, 35);
     const frames: Frame[] = [[c('a', 'push', R0 + 10, 35)], ...Array.from({ length: 10 }, (_, k) => [c('a', 'push', R0 + 8 - 2 * k, 35)])];

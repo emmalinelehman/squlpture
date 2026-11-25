@@ -97,6 +97,9 @@ export const TOUCHING_DEEP_MM = 25;
 /** The fastest the clay moves under a push, mm/s: fast enough to keep up with a hand pressing
  *  in, slow enough that one wild tracking sample can't gouge the form. */
 export const MAX_PUSH_MM_S = 150;
+/** An open palm gives at this fraction of the strength: it pushes over its whole radius (no
+ *  fingertip to end at), so at full strength it would bulldoze a dent ahead of the hand. */
+export const PALM_RATE = 1 / 3;
 /** How deep behind a pushed surface the clay moves as a whole (so a wall bends instead of
  *  thinning), and over how much more the motion fades out, mm. */
 const PUSH_DEPTH_MM = 10;
@@ -218,7 +221,8 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
         if (c.kind === 'scoop') {
           ed.carve(px, c.y, pz, r, 1 - Math.exp(-params.strength * sub), p.n, wallMin);
         } else {
-          const move = Math.min(pen * (1 - Math.exp(-params.strength * sub)), MAX_PUSH_MM_S * sub);
+          const k = c.kind === 'palm' ? params.strength * PALM_RATE : params.strength;
+          const move = Math.min(pen * (1 - Math.exp(-k * sub)), MAX_PUSH_MM_S * sub);
           // pressing deep into a thin wall spreads the push wider, so the dent's sides stay
           // under about 30 degrees and the wall bends as a whole instead of stretching into a
           // finger-shaped pocket and tearing. Solid clay takes a finger-sized dent.
