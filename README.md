@@ -94,6 +94,6 @@ reference/    the tested export reference and the material test page
 test-prints/  two 50 mm test cups (hollow for resin, solid for filament vase mode)
 ```
 
-Add `?debug` to the URL to show the pinch ratio and pose in the corner and expose the app as `window.squl`. `?onboarding` replays the first-run walkthrough. `?perf=off` keeps the full material even when frames run slow.
+Add `?debug` to the URL to show the pinch ratio and pose in the corner and expose the app as `window.squl`. `?onboarding` replays the first-run walkthrough. `?perf=off` keeps the full material even when frames run slow. Press `P` (or open with `?perf`) to record a 10-second performance report you can copy.
 
 `SPEC.md` has the full plan and the reasons behind the decisions.

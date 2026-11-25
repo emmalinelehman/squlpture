@@ -17,14 +17,16 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
 - **Air drawing** (draw mode rebuilt, section 4.5): lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke, which strokes print and why, snap to surface, and an export that merges form and strokes into one watertight solid (section 6, item 9). Tested in `tests/airStroke.test.ts` and `tests/solid.test.ts`; smoke-tested in a CPU-rendered browser with the mouse.
 - GPU safety (section 5): the graphics card reset in the app on the Intel Iris Plus Mac. While the camera runs, resolution and frame rate follow how well frames keep up (1x at 60 fps to start, at most 1.25x, down to 30 fps); cheap materials; the hand overlay draws only over the hands. Safe graphics (1x, 30 fps, hand tracking on the CPU) turns on by itself after a reset and stays on until turned off in Settings.
 
-**Next: air drawing, ribbons first**
+**Now: performance by design** (`prompts/05-performance.md`, started 2026-11-25). Step 0 is done: a perf report (`P`, or `?perf`, records 10 s; `src/app/perfRecorder.ts`, `perfStats.ts`) with per-phase average and p95 (tracking detect and frame copy, sculpt, remesh, rest of update, GPU uploads, render submit, whole frame), tracking Hz by hands in view, draw calls and triangles, long tasks, GPU frame time where the browser exposes it, and the graphics settings. Waiting for Emmaline's three reports (idle with no hands, hands up not touching, sculpting with both hands); rank the costs from them before Step 1. Each later step is measured before and after with this report.
+
+**Then: air drawing, ribbons first**
 1. Emmaline's hands-on test of draw mode with a real hand (test script in the last session's notes: wrap a ring, a ribbon band, a handle with the wheel stopped, a loose stroke and Snap, a too-thin stroke, undo, export, frame time).
 2. Open the exported form-plus-strokes STL in Bambu Studio or PrusaSlicer and in Lychee or Chitubox: one part, no repair warnings.
 3. Tune from what she finds: ribbon width and orientation, pinch start and end (pen bridging, `PEN_BRIDGE_MS`), smoothing, the live preview's look.
 4. Then likely: depth for strokes (a webcam can't see it; hand size as depth is an idea), tapering ribbon ends, ribbon width on the Draw bar instead of only in tuning.
 
 **Open issues**
-- Frame time and tracking rate are not measured on the real GPU since the graphics changes. Ask for the debug overlay numbers (`?debug`) with Safe graphics on and off before raising any camera-on default.
+- Frame time and tracking rate are not measured on the real GPU since the graphics changes. Ask for perf reports (`P`) with Safe graphics on and off before raising any camera-on default.
 - Never run a GPU-accelerated headless browser on this Mac: three machine hangs on 2026-11-24 came from one running next to her Chrome. A local Claude Code hook blocks it; CPU-only (SwiftShader) runs are allowed.
 - At 1x with the camera on, edges may look more jagged than at 1.5x (she asked for smooth edges earlier). The governor's 1.25x step is the compromise.
 - Hand tracking on the CPU (safe graphics) may run at a lower rate; not measured.
