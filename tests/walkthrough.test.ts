@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STEPS, Walkthrough, type WalkthroughInput } from '../src/app/walkthrough';
 import { LOW_LIGHT, OK_LIGHT, isLowLight, meanLuma } from '../src/tracking/light';
 
-const idle: WalkthroughInput = { pushing: false, scooping: false, grabbing: false, swiping: false, paused: false };
+const idle: WalkthroughInput = { pushing: false, scooping: false, grabbing: false, turned: false, paused: false };
 function run(w: Walkthrough, input: Partial<WalkthroughInput>, seconds: number): void {
   for (let i = 0, n = Math.round(seconds * 60); i < n; i++) w.update({ ...idle, ...input }, 1 / 60);
 }
@@ -16,7 +16,7 @@ describe('walkthrough', () => {
     const w = new Walkthrough();
     run(w, {}, 5);
     expect(w.step?.id).toBe('push');
-    run(w, { scooping: true, swiping: true }, 2); // not a push
+    run(w, { scooping: true, turned: true }, 2); // not a push
     expect(w.step?.id).toBe('push');
     run(w, { pushing: true }, 1);
     expect(w.step?.id).toBe('stop');
@@ -28,7 +28,7 @@ describe('walkthrough', () => {
     expect(w.step?.id).toBe('grab');
     run(w, { paused: true, grabbing: true }, 1);
     expect(w.step?.id).toBe('turn');
-    run(w, { paused: true, swiping: true }, 0.5);
+    run(w, { paused: true, turned: true }, 1 / 60);
     expect(w.done).toBe(true);
     expect(w.step).toBeNull();
   });

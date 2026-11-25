@@ -12,8 +12,8 @@ describe('tuning values (prompts/02 Step 1)', () => {
   });
 
   it('keeps valid saved values, drops junk, clamps out-of-range ones', () => {
-    const t = validTuning({ strength: 20, fingerMm: 'big', volume: 7, nonsense: 1 });
-    expect(t.strength).toBe(20);
+    const t = validTuning({ strength: 10, fingerMm: 'big', volume: 7, nonsense: 1 });
+    expect(t.strength).toBe(10);
     expect(t.fingerMm).toBe(defaultTuning().fingerMm);
     expect(t.volume).toBe(1);
     expect(validTuning(null)).toEqual(defaultTuning());

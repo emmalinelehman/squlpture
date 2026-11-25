@@ -10,9 +10,7 @@ import {
 import { HandControl } from '../gestures/handControl';
 import { handContacts } from '../gestures/handContacts';
 import { Pen } from '../gestures/pen';
-import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, stepSpin, togglePause, type Spin } from '../gestures/spin';
-import { FistHold } from '../gestures/fistHold';
 import { BACKDROP, MAX_TIP_DOTS, type Stage, type Vec2 } from '../render/stage';
 import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
@@ -25,6 +23,7 @@ import { LightMeter } from '../tracking/light';
 import { CameraUi } from '../ui/cameraUi';
 import { ExportPanel } from '../ui/exportPanel';
 import { LookPanel } from '../ui/lookPanel';
+import { SettingsPanel } from '../ui/settingsPanel';
 import { validLook, type Look } from '../render/materials';
 import { FrameBudget } from '../render/frameBudget';
 import { History } from './history';
@@ -43,8 +42,6 @@ const MESH_EVERY_MS = 30;
 const UNDO_STEPS = 40;
 /** with the wheel stopped, an arrow key turns the form this far, radians */
 const JOG = Math.PI / 12;
-/** an open hand only changes the speed when every contact is this far from the form, mm */
-const SWIPE_CLEAR_MM = 25;
 /** the ghost preview of a stroke is rebuilt this often while drawing, ms */
 const GHOST_EVERY_MS = 80;
 /** stroke and pen cursor color */
@@ -63,7 +60,7 @@ export class App {
   /** what the display has not caught up with: some samples, or everything */
   private clayDirty: SampleBox | 'all' | null = 'all';
   private lastMeshMs = 0;
-  /** size of the form, mm, for framing and for telling a swipe from a touch */
+  /** size of the form, mm, for framing */
   private extent = { height: 70, radius: 40 };
   /** reduced motion (SPEC.md 8): slower idle spin, no decorative motion */
   reducedMotion = resolveReducedMotion(readJson('squlpture.reducedMotion'), matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -76,6 +73,7 @@ export class App {
   readonly history = new History<Clay>(claysEqual, UNDO_STEPS);
   private readonly exportPanel: ExportPanel;
   private readonly lookPanel: LookPanel;
+  private readonly settingsPanel: SettingsPanel;
   /** material preset and tint (SPEC.md 5), remembered per browser */
   look: Look = validLook(readJson('squlpture.look'));
   /** tint surfaces steeper than the printer allows (SPEC.md 5) */
@@ -113,10 +111,8 @@ export class App {
   private stroke: { owner: Side | 'mouse'; points: Vec2[]; previewMs: number; envelope: Shape } | null = null;
   /** where the pen would draw right now (the pinch or fingertip of a hand), for the cursor */
   private penPos: Vec2 | null = null;
-  private readonly palmMotion: Record<Side, PalmMotion> = { left: new PalmMotion(), right: new PalmMotion() };
-  /** sideways palm speed of the hand that is swiping beside the form, view widths per second */
-  private swipeVx = 0;
-  private readonly fistHold = new FistHold();
+  /** the form was turned with the arrow keys this frame (for the walkthrough) */
+  private turned = false;
   private readonly onboarding = new Onboarding();
   private readonly light = new LightMeter();
   /** a short message in the corner, and when it goes away (ms) */
@@ -129,7 +125,7 @@ export class App {
   private readonly spinOut = $<HTMLOutputElement>('spinOut');
   private readonly presetSelect = $<HTMLSelectElement>('preset');
   private readonly hint = $<HTMLSpanElement>('hint');
-  private readonly spinLabel = $<HTMLSpanElement>('spinLabel');
+  private readonly stoppedChip = $<HTMLSpanElement>('stopped');
 
   private autosaveTimer = 0;
   private readonly recorder = new Recorder();
@@ -153,10 +149,10 @@ export class App {
     this.exportPanel = new ExportPanel(this);
     this.lookPanel = new LookPanel(this);
     this.tuningPanel = new TuningPanel(this.tuning, t => this.setTuning(t));
+    this.settingsPanel = new SettingsPanel(this);
     // one panel at a time, so the right edge never fills up
-    this.exportPanel.onOpen = () => { this.lookPanel.toggle(false, false); this.tuningPanel.toggle(false, false); };
-    this.lookPanel.onOpen = () => { this.exportPanel.toggle(false, false); this.tuningPanel.toggle(false, false); };
-    this.tuningPanel.onOpen = () => { this.exportPanel.toggle(false, false); this.lookPanel.toggle(false, false); };
+    const panels = [this.exportPanel, this.lookPanel, this.tuningPanel, this.settingsPanel];
+    for (const p of panels) p.onOpen = () => { for (const q of panels) if (q !== p) q.toggle(false, false); };
     this.applyTuning();
     this.stage.setLook(this.look);
     this.applyReducedMotion();
@@ -180,6 +176,7 @@ export class App {
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'e') this.exportPanel.toggle();
+      else if (k === 's') this.settingsPanel.toggle();
       else if (k === 'l') this.lookPanel.toggle();
       else if (k === 'c') document.getElementById('camToggle')!.click();
     });
@@ -241,6 +238,7 @@ export class App {
       if (!this.recorder.start(this.stage.canvas)) { this.flash('This browser cannot record video.', 5000); return; }
       this.exportPanel.toggle(false, false);
       this.lookPanel.toggle(false, false);
+      this.settingsPanel.toggle(false, false);
       document.body.classList.add('recording');
       $('recDot').hidden = false;
       return;
@@ -454,19 +452,19 @@ export class App {
     this.syncSpinControls();
   }
 
-  /** Stop or start the wheel on purpose (Space, the pause button, two fists). It never
-   *  stops on its own (prompts/02 Step 2). */
+  /** Stop or start the wheel on purpose (Space, or the button in Settings). It never stops on
+   *  its own, and hands never change it: sculpting movements kept doing that by accident. */
   togglePause(): void {
     this.spin = togglePause(this.spin);
     this.syncSpinControls();
-    this.flash(this.spin.paused ? 'Stopped. Space or two fists to start.' : 'Spinning', 1500);
   }
 
   private syncSpinControls(): void {
     const pause = $<HTMLButtonElement>('pauseBtn');
     pause.setAttribute('aria-pressed', String(this.spin.paused));
     pause.setAttribute('aria-label', this.spin.paused ? 'Start the wheel' : 'Stop the wheel');
-    pause.title = `${this.spin.paused ? 'Start' : 'Stop'} the wheel (Space, or hold two fists)`;
+    pause.title = `${this.spin.paused ? 'Start' : 'Stop'} the wheel (Space)`;
+    this.stoppedChip.hidden = !this.spin.paused;
     if (document.activeElement !== this.spinInput) this.spinInput.value = String(this.spin.paused ? 0 : Math.round(motorRpm(this.spin)));
   }
 
@@ -480,7 +478,7 @@ export class App {
       const now = this.spin.paused ? 0 : Math.round(motorRpm(this.spin));
       const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
       // stopped: the arrows turn the form to another side. Running: they change the speed.
-      if (dir && this.spin.paused) this.spin = { ...this.spin, angle: this.spin.angle + dir * JOG };
+      if (dir && this.spin.paused) { this.spin = { ...this.spin, angle: this.spin.angle + dir * JOG }; this.turned = true; }
       else if (dir > 0) this.setSpinRpm(Math.min(Number(this.spinInput.max), now + step) || step);
       else if (dir < 0) this.setSpinRpm(Math.max(Number(this.spinInput.min), now - step) || -step);
       else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) this.togglePause();
@@ -629,15 +627,13 @@ export class App {
     else if (ev.down && on) this.addStrokePoint(hand!.point!); // only while the pose is really held
   }
 
-  /** Once per tracking frame: classify each hand, turn it into touch contacts on the axis
-   *  plane, and measure its swipe. */
+  /** Once per tracking frame: classify each hand and turn it into touch contacts on the axis
+   *  plane. */
   private updateGestures(): void {
     const v = this.camera.video;
     if (this.camera.state !== 'live' || !v.videoWidth) {
       this.handControl.clear();
-      for (const side of SIDES) this.palmMotion[side].reset();
       this.contacts = [];
-      this.swipeVx = 0;
       this.penPos = null;
       if (this.stroke && this.stroke.owner !== 'mouse') { this.finishStroke(true); this.pen.reset(); }
       return;
@@ -651,47 +647,18 @@ export class App {
       return this.stage.pointerToAxisPlane(u * innerWidth, vv * innerHeight);
     };
     const contacts: ClayContact[] = [];
-    let vx = 0;
     for (const side of SIDES) {
       const reading = this.handControl.readings[side];
       const hand = this.tracker.hands.find(h => h.side === side);
-      const motion = this.palmMotion[side];
-      if (!reading || !hand) { motion.reset(); continue; }
-      const own = handContacts(side, hand.landmarks, reading.gesture, reading.features, toAxis);
-      contacts.push(...own);
-      // an open hand well clear of the form swipes; near the form it shapes, and never both
-      if (reading.gesture === 'open' && own.every(c => this.clearOfForm(c))) {
-        const speed = motion.update(rawToView(reading.features.palm.x, reading.features.palm.y, fit).u, this.tracker.sampleMs);
-        if (Math.abs(speed) > Math.abs(vx)) vx = speed;
-      } else {
-        motion.reset();
-      }
+      if (reading && hand) contacts.push(...handContacts(side, hand.landmarks, reading.gesture, reading.features, toAxis));
     }
     this.contacts = contacts;
-    this.swipeVx = vx;
     if (this.drawMode) this.updatePen(toAxis);
   }
 
-  /** True when a contact is at least SWIPE_CLEAR_MM away from the form. */
-  private clearOfForm(c: ClayContact): boolean {
-    return Math.abs(c.x) > this.extent.radius + SWIPE_CLEAR_MM || c.y > this.extent.height + SWIPE_CLEAR_MM || c.y < -SWIPE_CLEAR_MM;
-  }
-
-  /** Spin: an open palm swipe beside the form changes the speed, which sticks; with the wheel
-   *  stopped the swipe turns the form to another side instead. Both hands in fists, held,
-   *  stop or start the wheel. */
+  /** The wheel runs at its motor speed unless stopped. Only the keyboard and Settings change it. */
   private updateSpin(dt: number): void {
-    const r = this.handControl.readings;
-    const bothFists = r.left?.gesture === 'fist' && r.right?.gesture === 'fist';
-    if (this.fistHold.update(bothFists, dt)) this.togglePause();
-    const before = this.spin.motor;
-    const swiping = Math.abs(this.swipeVx) >= SWIPE_MIN;
-    if (this.spin.paused && swiping) this.spin = { ...this.spin, angle: this.spin.angle + this.swipeVx * this.tuning.swipeGain * dt };
-    else this.spin = swipeSpin(this.spin, this.swipeVx, dt, this.tuning.swipeGain);
     this.spin = stepSpin(this.spin, dt);
-    if (this.spin.motor !== before) this.syncSpinControls();
-    this.spinLabel.textContent = this.fistHold.progress > 0.15 ? (this.spin.paused ? 'Starting…' : 'Stopping…')
-      : swiping ? (this.spin.paused ? 'Turning' : 'Speed') : this.spin.paused ? 'Stopped: a touch shapes one spot' : '';
   }
 
   /** One frame of sculpting: everything that touches the clay shapes it, hands or mouse, with
@@ -760,8 +727,9 @@ export class App {
     }
     this.onboarding.update(live && this.tracker.state === 'ready', this.tracker.hands.length > 0, {
       pushing: actingKinds.has('push') || actingKinds.has('palm'), scooping: actingKinds.has('scoop'), grabbing: actingKinds.has('grab'),
-      swiping: Math.abs(this.swipeVx) >= SWIPE_MIN, paused: this.spin.paused,
+      turned: this.turned, paused: this.spin.paused,
     }, dt, now);
+    this.turned = false;
 
     this.hint.textContent = now < this.notice.until ? this.notice.text
       : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw one side of the form. D or Esc when done.`

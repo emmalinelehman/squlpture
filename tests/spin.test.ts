@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   FULL_SHAPING_RPM, MIN_RUN_RPM, MIN_SHAPING_RPM, RPM, motorRpm, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, togglePause, type Spin,
 } from '../src/gestures/spin';
-import { FIST_HOLD_S, FistHold } from '../src/gestures/fistHold';
 
 function run(s: Spin, seconds: number, dt = 1 / 60): Spin {
   for (let i = 0, n = Math.round(seconds / dt); i < n; i++) s = stepSpin(s, dt);
@@ -71,25 +70,5 @@ describe('shaping only while spinning', () => {
     expect(shapingRate(-30 * RPM)).toBe(1);
     expect(shapingRate(10 * RPM)).toBeCloseTo(10 / 15);
     expect(shapingRate(10 * RPM, 20)).toBeCloseTo(0.5);
-  });
-});
-
-describe('two-fist hold', () => {
-  it('fires once after the hold time, then needs the fists to open again', () => {
-    const h = new FistHold();
-    let fired = 0;
-    for (let t = 0; t < FIST_HOLD_S * 3; t += 1 / 60) if (h.update(true, 1 / 60)) fired++;
-    expect(fired).toBe(1);
-    h.update(false, 1 / 60);
-    for (let t = 0; t < FIST_HOLD_S + 0.05; t += 1 / 60) if (h.update(true, 1 / 60)) fired++;
-    expect(fired).toBe(2);
-  });
-
-  it('a short fist does nothing', () => {
-    const h = new FistHold();
-    for (let t = 0; t < FIST_HOLD_S * 0.8; t += 1 / 60) expect(h.update(true, 1 / 60)).toBe(false);
-    expect(h.progress).toBeGreaterThan(0.7);
-    h.update(false, 1 / 60);
-    expect(h.progress).toBe(0);
   });
 });

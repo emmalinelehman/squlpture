@@ -49,8 +49,7 @@ select.btn option { background: #16181c; color: var(--ink); }
 
 .status { position: fixed; left: 20px; top: 18px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; font-size: 14px; }
 .status #hint { color: var(--ink); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
-.status #hint:empty, .status #spinLabel:empty { display: none; }
-.status #spinLabel { color: var(--dim); font-size: 13px; align-self: flex-start; padding: 4px 10px; background: var(--dock); border-radius: 10px; }
+.status #hint:empty { display: none; }
 .seg button kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-left: 6px; }
 canvas.stage { cursor: none; }
 
@@ -178,3 +177,26 @@ body.reduce-motion * { transition: none !important; }
 .spin .pause .play { display: none; fill: currentColor; stroke: none; }
 .spin .pause[aria-pressed='true'] .play { display: inline; }
 .spin .pause[aria-pressed='true'] .bars { display: none; }
+
+/* settings: spin speed and stop/start (keyboard: Space, arrows) */
+.panel.small { width: 252px; gap: 10px; }
+.panel .spin { height: 40px; padding: 0 8px; gap: 8px; }
+.panel .spin input { flex: 1; width: auto; min-width: 0; }
+.panel .spin output { width: 56px; }
+.panel kbd { font-size: 12px; }
+/* the look panel: compact, the rest folded away */
+#lookPanel { width: 244px; gap: 10px; }
+#lookPanel .tints { gap: 8px; }
+#lookPanel .swatch { width: 26px; height: 26px; }
+.panel details.more { display: flex; flex-direction: column; gap: 8px; }
+.panel details.more summary { cursor: pointer; color: var(--dim); font-size: 13px; list-style: none; }
+.panel details.more summary::before { content: '▸ '; }
+.panel details.more[open] summary::before { content: '▾ '; }
+.panel details.more[open] > * + * { margin-top: 8px; }
+/* obvious when the wheel is stopped */
+.status .stopped { align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 7px 12px 7px 10px; border-radius: 10px;
+  background: rgba(255, 177, 90, 0.18); border: 1px solid rgba(255, 177, 90, 0.55); color: #ffd7a8; font-size: 15px; font-weight: 500;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.status .stopped[hidden] { display: none; }
+.status .stopped svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.status .stopped .how { color: var(--dim); font-weight: 400; font-size: 13px; }

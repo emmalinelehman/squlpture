@@ -11,7 +11,7 @@
   <body>
     <div class="err" id="err" role="alert">squlpture needs WebGL (3D graphics), which this browser has turned off. If it worked a moment ago, the browser switched it off after a graphics crash: quit the browser completely, open it again and reload. Your shape is saved.</div>
     <div class="status" id="status">
-      <span id="spinLabel"></span><span id="hint" aria-live="polite"></span>
+      <span id="stopped" class="stopped" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10" /></svg>Stopped <span class="how">Space to spin</span></span><span id="hint" aria-live="polite"></span>
       <div class="hands" id="hands" hidden>
         <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
         <span id="handsMsg" aria-live="polite"></span>
@@ -32,11 +32,6 @@
     <div class="rec" id="recDot" role="status" hidden><span id="recTime">0:00</span><span class="how">V or Esc to stop</span></div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
       <button type="button" class="btn icon" id="camToggle" aria-pressed="false" aria-label="Turn camera on" title="Turn camera on (C)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h7.5a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5zM13 9l4.5-2.5v7L13 11" /></svg></button>
-      <label class="spin" title="Spin speed (← →). Swipe an open hand beside the form to change it.">
-        <button type="button" class="pause" id="pauseBtn" aria-pressed="false" aria-label="Stop the wheel"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="bars" d="M7 5v10M13 5v10" /><path class="play" d="M7 5l9 5-9 5z" /></svg></button>
-        <input id="spin" type="range" min="-90" max="90" step="5" value="30" aria-label="Spin speed in rpm" />
-        <output id="spinOut" for="spin">30 rpm</output>
-      </label>
       <button type="button" class="btn" id="drawBtn" aria-pressed="false" title="Draw one side of the form (D)">Draw</button>
       <select id="preset" class="btn" aria-label="Starting shape"></select>
       <div class="seg" aria-label="History">
@@ -45,6 +40,7 @@
         <button type="button" id="reset" title="Back to the starting shape (R)">Reset</button>
       </div>
       <button type="button" class="btn icon" id="recBtn" aria-label="Record a video" title="Record a video: hides the controls (V)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="2.6" class="fill" /></svg></button>
+      <button type="button" class="btn icon" id="settingsBtn" aria-controls="settingsPanel" aria-expanded="false" aria-label="Settings" title="Spin speed and settings (S)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6" /><path d="M10 2.8v2.1M10 15.1v2.1M2.8 10h2.1M15.1 10h2.1M4.9 4.9l1.5 1.5M13.6 13.6l1.5 1.5M4.9 15.1l1.5-1.5M13.6 6.4l1.5-1.5" /></svg></button>
       <button type="button" class="btn" id="lookBtn" aria-controls="lookPanel" aria-expanded="false" title="Material and color (L)">Look</button>
       <button type="button" class="btn primary" id="exportBtn" aria-controls="exportPanel" aria-expanded="false" title="Export STL (E)">Export</button>
     </div>
@@ -72,14 +68,29 @@
         <button type="button" class="close" id="lookClose" aria-label="Close look panel" title="Close (Esc)">×</button>
       </header>
       <div class="seg full" id="materialSeg" aria-label="Material"></div>
-      <p class="note" id="materialNote"></p>
       <div class="tints" id="tints" role="group" aria-label="Color"></div>
-      <label class="toggle"><input type="checkbox" id="overhangToggle" /> <span>Show overhangs in red</span></label>
-      <p class="note" id="overhangNote"></p>
+      <details class="more">
+        <summary>More</summary>
+        <p class="note" id="materialNote"></p>
+        <label class="toggle"><input type="checkbox" id="overhangToggle" /> <span>Show overhangs in red</span></label>
+        <p class="note" id="overhangNote"></p>
+      </details>
+      <p class="note" id="perfNote" hidden>Using lower resolution and a simpler material to keep motion smooth. <button type="button" class="link" id="perfRestore">Use full quality</button></p>
+    </aside>
+    <aside class="panel small" id="settingsPanel" aria-labelledby="settingsTitle" hidden>
+      <header>
+        <h2 id="settingsTitle">Settings</h2>
+        <button type="button" class="close" id="settingsClose" aria-label="Close settings" title="Close (Esc)">×</button>
+      </header>
+      <div class="field spin">
+        <button type="button" class="pause" id="pauseBtn" aria-pressed="false" aria-label="Stop the wheel"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="bars" d="M7 5v10M13 5v10" /><path class="play" d="M7 5l9 5-9 5z" /></svg></button>
+        <input id="spin" type="range" min="-90" max="90" step="5" value="30" aria-label="Spin speed in rpm" />
+        <output id="spinOut" for="spin">30 rpm</output>
+      </div>
+      <p class="note"><kbd>Space</kbd> stops and starts. <kbd>←</kbd> <kbd>→</kbd> change the speed, or turn the form while it is stopped.</p>
       <label class="toggle"><input type="checkbox" id="motionToggle" /> <span>Reduce motion</span></label>
       <label class="toggle"><input type="checkbox" id="fullGfxToggle" /> <span>Full graphics with the camera on</span></label>
-      <p class="note">Off by default: hand tracking and the glass materials share the graphics chip, and together they can overload a laptop. Turn on only if motion stays smooth.</p>
-      <p class="note" id="perfNote" hidden>Using lower resolution and a simpler material to keep motion smooth. <button type="button" class="link" id="perfRestore">Use full quality</button></p>
+      <p class="note">Hand tracking and the glass materials share the graphics chip and together can overload a laptop. Turn on only if motion stays smooth.</p>
       <p class="note privacy">Your camera stays on your device. Hand tracking runs in this browser; no video is uploaded.</p>
     </aside>
     <aside class="panel tune" id="tunePanel" aria-labelledby="tuneTitle" hidden>

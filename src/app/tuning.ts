@@ -4,7 +4,7 @@
 
 export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
-  | 'spinRpm' | 'swipeGain'
+  | 'spinRpm'
   | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
   | 'drawSmoothMm' | 'drawBlendMm' | 'penPoint';
 
@@ -35,10 +35,8 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'Presence and tracking confidence. Lower keeps hands through fast moves, higher drops doubtful ones.' },
   { key: 'spinRpm', group: 'Spin', label: 'Start speed', min: 5, max: 90, step: 5, def: 30, unit: 'rpm',
     help: 'Speed the wheel runs at when the app starts.' },
-  { key: 'swipeGain', group: 'Spin', label: 'Swipe gain', min: 1, max: 10, step: 0.5, def: 4,
-    help: 'Wheel speed per palm speed when swiping beside the form.' },
-  { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 12, unit: '/s',
-    help: 'How fast the clay gives way to a touch. On a spinning form a ring takes a few turns.' },
+  { key: 'strength', group: 'Shaping', label: 'Strength', min: 0.5, max: 15, step: 0.25, def: 3, unit: '/s',
+    help: 'How fast the clay gives way to a touch, and how fast it can move (4 x this, mm/s). One pass of the wheel changes it a little.' },
   { key: 'fingerMm', group: 'Shaping', label: 'Finger size', min: 3, max: 16, step: 0.5, def: 7, unit: 'mm',
     help: 'Radius of a pushing fingertip. Bigger = wider, softer dents.' },
   { key: 'scoopMm', group: 'Shaping', label: 'Scoop size', min: 3, max: 20, step: 0.5, def: 9, unit: 'mm',

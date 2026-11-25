@@ -6,11 +6,11 @@ export type StepId = 'push' | 'stop' | 'scoop' | 'grab' | 'turn';
 export type Step = { id: StepId; title: string; text: string };
 
 export const STEPS: Step[] = [
-  { id: 'push', title: 'Push', text: 'Bring a fingertip in from the side and press it into the spinning clay. It cuts a ring all the way round.' },
-  { id: 'stop', title: 'Stop the wheel', text: 'Hold up two fists, or press Space. On a stopped form a touch shapes only the spot under your fingers.' },
+  { id: 'push', title: 'Push', text: 'Bring a fingertip in from the side and press gently into the spinning clay. Each turn it gives a little more, all the way round.' },
+  { id: 'stop', title: 'Stop the wheel', text: 'Press Space. On a stopped form a touch shapes only the spot under your fingers.' },
   { id: 'scoop', title: 'Scoop', text: 'Curl all your fingers into a hook and dig into the clay from the side or the top. A curled hand carries clay away.' },
   { id: 'grab', title: 'Pinch and pull', text: 'Pinch the surface and pull. The clay comes with you.' },
-  { id: 'turn', title: 'Turn it', text: 'Swipe an open hand beside the form to turn another side toward your fingers.' },
+  { id: 'turn', title: 'Turn it', text: 'Press ← or → to turn another side toward you. Space starts the wheel again.' },
 ];
 
 /** What is happening this frame. */
@@ -19,14 +19,14 @@ export type WalkthroughInput = {
   pushing: boolean;
   scooping: boolean;
   grabbing: boolean;
-  /** an open hand is swiping beside the form */
-  swiping: boolean;
+  /** the form was turned with the arrow keys */
+  turned: boolean;
   /** the wheel is stopped on purpose */
   paused: boolean;
 };
 
 /** seconds of doing a step that complete it */
-const NEED_S: Record<StepId, number> = { push: 0.5, stop: 0.3, scoop: 0.5, grab: 0.4, turn: 0.2 };
+const NEED_S: Record<StepId, number> = { push: 0.5, stop: 0.3, scoop: 0.5, grab: 0.4, turn: 0.01 };
 
 export class Walkthrough {
   index = 0;
@@ -55,8 +55,8 @@ export class Walkthrough {
       s.id === 'stop' ? input.paused :
       s.id === 'scoop' ? input.scooping :
       s.id === 'grab' ? input.grabbing :
-      input.swiping;
-    if (doing) this.progress += dt;
+      input.turned;
+    if (doing) this.progress += s.id === 'turn' ? 1 : dt; // a key press is an event, not a duration
     if (this.progress < NEED_S[s.id]) return false;
     this.index++;
     this.progress = 0;
