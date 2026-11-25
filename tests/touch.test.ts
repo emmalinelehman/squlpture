@@ -233,14 +233,18 @@ describe('pressing down and dragging the clay', () => {
     expect(on.radii[0]).toBeCloseTo(still.radii[0], 6);
   });
 
-  it('sliding down packs it shorter and, keeping volume, wider than the same touch without drag', () => {
+  it('sliding down packs it shorter than the same touch without drag, and keeps its volume', () => {
     const y0 = lump.heightMm * 0.7, x = radiusAt(lump, y0) - 1;
     const down: Frame[] = [[tip('right-8', x + 40, y0)], ...repeat([tip('right-8', x, y0)], 20)];
     for (let k = 1; k <= 15; k++) down.push([tip('right-8', x, y0 - k)]);
     const plain = runLump(down, { lift: 0, volume: 1 }).shape;
     const dragged = runLump(down, { lift: 1, volume: 1 }).shape;
     expect(dragged.heightMm).toBeLessThan(plain.heightMm - 3); // the pressing finger also squeezes clay upward
-    expect(Math.max(...dragged.radii)).toBeGreaterThan(Math.max(...plain.radii));
+    // the packed clay bulges instead of vanishing: volume is about the same as without the drag
+    const vol = (sh: Shape) => sh.heightMm * sh.radii.reduce((t, r) => t + r * r, 0);
+    expect(Math.abs(vol(dragged) / vol(plain) - 1)).toBeLessThan(0.05);
+    const lost = runLump(down, { lift: 1, volume: 0 }).shape;
+    expect(vol(lost)).toBeLessThan(vol(runLump(down, { lift: 0, volume: 0 }).shape) * 0.97);
   });
 
   it('two hands sliding up together lift once, not twice', () => {
