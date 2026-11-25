@@ -4,3 +4,4 @@ dist/
 .DS_Store
 *.local
 public/mediapipe/
+.claude/settings.local.json
