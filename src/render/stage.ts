@@ -122,6 +122,21 @@ export class Stage {
     this.scene.add(this.hands.mesh);
     this.resize();
     addEventListener('resize', () => this.resize());
+    this.warmUp();
+  }
+
+  /** Compile the shaders of what first appears with the hands (the hand overlay, fingertip
+   *  dots, the cursor) now, in the background. Compiled on first use, they stalled the frame
+   *  in which hands first appeared by about 465 ms on an Intel Iris Plus Mac (perf report,
+   *  2026-11-25). compile() only sees visible objects, so they are shown just for the call. */
+  private warmUp(): void {
+    const hidden = [this.hands.mesh, this.cursor, ...this.tipDots].filter(o => !o.visible);
+    for (const o of hidden) o.visible = true;
+    try {
+      this.renderer.compileAsync(this.scene, this.camera).catch(() => { /* compiled on first use instead */ });
+    } finally {
+      for (const o of hidden) o.visible = false;
+    }
   }
 
   /** A glow dot for each fingertip contact on the axis plane (mm): faint when free, bright
