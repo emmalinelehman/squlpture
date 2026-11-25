@@ -36,7 +36,8 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
 4. Then likely: depth for strokes (a webcam can't see it; hand size as depth is an idea), tapering ribbon ends, ribbon width on the Draw bar instead of only in tuning.
 
 **Open issues**
-- Sculpting with real hands is not sensitive enough (Emmaline, 2026-11-25). Not tuned yet: the performance work must not change sculpting behavior. The tuning panel (Shift+T, strength) is the stopgap. Next after the performance work, aimed at the feel of real clay, not just a stronger value.
+- Sculpting with real hands was not sensitive enough (Emmaline, 2026-11-25). Changed (section 4.3): simulated, a 10 mm press on the spinning wheel cut under 1 mm in 1.5 s before (the finger was ignored 60-80% of the time); now 7 mm on the first pass. Not yet felt with real hands. Saved tuning from before keeps everything but strength (tuning version 2). Not changed: scoop (9 mm around each curled finger) and pinch radii, which may feel large now that the clay responds.
+- Moving a thin wall far smears it (density resampled on a 2 mm grid); hence the 6 mm-per-press limit on thin walls. A mass-preserving way to move clay would lift it.
 - Frame time and tracking rate are not measured on the real GPU since the graphics changes. Ask for perf reports (`P`) with Safe graphics on and off before raising any camera-on default.
 - Never run a GPU-accelerated headless browser on this Mac: three machine hangs on 2026-11-24 came from one running next to her Chrome. A local Claude Code hook blocks it; CPU-only (SwiftShader) runs are allowed.
 - At 1x with the camera on, edges may look more jagged than at 1.5x (she asked for smooth edges earlier). The governor's 1.25x step is the compromise.
@@ -135,8 +136,9 @@ Classifier rules: pinch ratio = distance(thumb tip, index tip) / distance(wrist,
 ### 4.3 Shaping rules
 
 - Tools act on the clay in its own spinning frame: a still finger against a spinning form cuts a full ring over one turn; against a stopped form it shapes one spot. Fast spins are sub-stepped.
-- A contact first seen deep inside the clay (a hand passing in front) is ignored until it has been outside.
-- Gentle: one pass makes a small change, repeated passes build it up. A wall never thins below its minimum or tears.
+- A contact first seen deep inside the clay (a hand passing in front) is ignored until it has been outside. A finger already pushing stays engaged up to 25 mm inside the surface (the clay is catching up); a contact moving faster than 200 mm/s, measured between tracking samples, is passing by and does nothing.
+- Like clay (2026-11-25, replaces "gentle"): the clay ends at the fingertip (1.5 mm past it, not the finger's radius ahead of it) and keeps up with a hand pressing in (strength 20 by default, at most 150 mm/s). On the spinning wheel a fingertip held in cuts most of its depth in one pass and the whole ring within two turns. The open palm gives at a third of the strength.
+- A thin wall (under 8 mm of clay behind the surface) bends instead of tearing: a deep press spreads wider, and one press bends it at most 6 mm. A scoop never digs a wall thinner than its minimum.
 - A touch session (until 400 ms without a change) is one undo step.
 
 ### 4.4 Spin
