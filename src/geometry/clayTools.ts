@@ -94,7 +94,9 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
 
   for (const c of contacts) {
     const m = memory.get(c.id);
-    const prev = m && nowMs - m.seenMs <= CLAY_FORGET_MS && m.kind === c.kind ? m : null;
+    // a finger that curls or straightens (push <-> scoop) is still the same touch; a pinch is not
+    const same = !!m && (m.kind === c.kind || (m.kind !== 'grab' && c.kind !== 'grab'));
+    const prev = m && same && nowMs - m.seenMs <= CLAY_FORGET_MS ? m : null;
     const lx = c.x * cos, lz = c.x * sin; // the contact in the clay's frame
     let state: ContactState;
     if (c.kind === 'grab') {

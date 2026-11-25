@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLAY_FORGET_MS, PRESETS, PRINTERS, bounds, checkWatertight, clayBounds, clayFromShape, clayMesh, clayVolume, claysEqual, cloneClay,
-  densityAt, emptyClay, insideClay, meshClay, outlineVolume, presetShape, sculpt, shapeOutline, signedVolume, surfaceNormals,
+  densityAt, emptyClay, insideClay, meshClay, outlineVolume, presetShape, sculpt, shapeOutline, signedVolume,
   type Clay, type ClayContact, type ClayMemory, type ClayParams, type PresetId,
 } from '../src/geometry';
 
@@ -88,7 +88,7 @@ describe('clay grid', () => {
   });
 
   it('surface normals point outward', () => {
-    const mesh = meshClay(lump), n = surfaceNormals(lump, mesh.positions);
+    const mesh = meshClay(lump, undefined, true), n = mesh.normals!;
     let outward = 0, sides = 0;
     for (let p = 0; p < mesh.positions.length; p += 3) {
       const y = mesh.positions[p + 1];

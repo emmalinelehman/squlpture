@@ -1,10 +1,9 @@
 // Every export path must pass the watertight test (CLAUDE.md). Covers presets, both printers,
-// both modes, and shapes roughed up by touch shaping.
+// both modes. Sculpted free-form clay is covered in clay.test.ts.
 import { describe, expect, it } from 'vitest';
 import {
   EXPORT_SEGMENTS, PRESETS, PRINTERS, bounds, buildExportMesh, checkWatertight, exportProfile, exportSTL, outlineVolume,
-  exportOutline, presetShape, shapeLimits, shapesEqual, signedVolume, touchShape,
-  type Contact, type ContactKind, type Mesh, type PresetId, type PrinterId, type Shape, type TouchMemory, type TouchParams,
+  exportOutline, presetShape, signedVolume, type Mesh, type PresetId, type PrinterId, type Shape,
 } from '../src/geometry';
 import { parseBinarySTL } from './helpers';
 
@@ -13,28 +12,6 @@ const printers: PrinterId[] = ['filament', 'resin'];
 function presetFor(id: PresetId, pid: PrinterId, mode: 'hollow' | 'solid'): Shape {
   const p = PRINTERS[pid];
   return presetShape(id, { wallMm: p.wallMm, floorMm: p.floorMm, mode });
-}
-
-/** Deterministic pseudo-random touch session: three contacts of two hands jumping around
- *  the form, as fingertips, pinches and palms. */
-function sculpted(seed: number, pid: PrinterId, mode: 'hollow' | 'solid'): Shape {
-  const start = presetFor('lump', pid, mode);
-  const limits = shapeLimits(start, PRINTERS[pid]);
-  const params: TouchParams = { strength: 10, contactMm: 6, falloffMm: 9, volume: 0.6, autoSmooth: 1.5, grabReachMm: 15 };
-  const memory: TouchMemory = new Map();
-  let x = seed;
-  const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-  const kinds: ContactKind[] = ['tip', 'tip', 'pinch', 'palm'];
-  let s = start;
-  for (let k = 0; k < 400; k++) {
-    const contacts: Contact[] = [0, 1, 2].map(i => ({
-      id: `c${i}`, group: i < 2 ? 'left' : 'right', kind: kinds[Math.floor(rnd() * 4)],
-      x: rnd() * 120 - 60, y: rnd() * (s.heightMm + 40) - 10, trusted: rnd() < 0.5,
-    }));
-    s = touchShape(s, contacts, memory, { dt: 1 / 30, nowMs: k * 33, spinRate: 1, params, limits }).shape;
-  }
-  expect(shapesEqual(s, start)).toBe(false); // the session really did rough it up
-  return s;
 }
 
 function expectSound(mesh: Mesh, shape: Shape) {
@@ -54,12 +31,6 @@ describe.each(printers)('export on %s', pid => {
     }
   });
 
-  it.each([1, 2, 3, 4])('sculpted shape #%i is watertight in both modes', seed => {
-    for (const mode of ['hollow', 'solid'] as const) {
-      const s = sculpted(seed * 7919, pid, mode);
-      expectSound(buildExportMesh(s, PRINTERS[pid], 48), s);
-    }
-  });
 });
 
 describe('export mesh', () => {

@@ -1,5 +1,6 @@
 // Starting shapes (SPEC.md section 7). Radius functions of u in [0, 1], base to rim, in mm.
 
+import { clayFromShape, type Clay } from './clay';
 import { shapeFromFunction, type Shape } from './shape';
 
 export type PresetId = 'lump' | 'cup' | 'bowl' | 'vase' | 'budVase';
@@ -40,4 +41,13 @@ export const DEFAULT_PRESET: PresetId = 'lump';
 export function presetShape(id: PresetId, rest: Pick<Shape, 'wallMm' | 'floorMm' | 'mode'>): Shape {
   const p = PRESETS[id];
   return shapeFromFunction(p.heightMm, p.radius, rest);
+}
+
+/** Wall and floor of the vessel presets as clay, mm: two cells, the least the grid holds well. */
+export const PRESET_WALL_MM = 4;
+
+/** A preset as free-form clay: the lump is solid, the others are open vessels. */
+export function presetClay(id: PresetId, minOpeningMm: number): Clay {
+  const shape = presetShape(id, { wallMm: PRESET_WALL_MM, floorMm: PRESET_WALL_MM, mode: id === 'lump' ? 'solid' : 'hollow' });
+  return clayFromShape(shape, minOpeningMm);
 }

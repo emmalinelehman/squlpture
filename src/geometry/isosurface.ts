@@ -6,89 +6,121 @@
 // wound by construction, with no repair step. Vertices are shared through a map keyed by the
 // grid edge they sit on.
 
-import { ISO, sampleX, sampleY, sampleZ, type Clay } from './clay';
+import { ISO, type Clay } from './clay';
 import type { Mesh } from './mesh';
 
-/** Cell corners as (di, dj, dk). Corner 0 and corner 7 are the ends of the main diagonal. */
-const CORNER: [number, number, number][] = [
-  [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
-];
-/** Six tetrahedra per cell: walk from corner 0 to corner 7 along each order of the axes. */
-const TETS: [number, number, number, number][] = [
-  [0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7],
-];
+/** Cell corners as (di, dj, dk) = (c & 1, c >> 1 & 1, c >> 2). Corner 0 and corner 7 are the
+ *  ends of the main diagonal. */
+const CX = [0, 1, 0, 1, 0, 1, 0, 1], CY = [0, 0, 1, 1, 0, 0, 1, 1], CZ = [0, 0, 0, 0, 1, 1, 1, 1];
+/** Six tetrahedra per cell, four corners each: walk from corner 0 to corner 7 along each
+ *  order of the axes. */
+const TETS = [0, 1, 3, 7, 0, 1, 5, 7, 0, 2, 3, 7, 0, 2, 6, 7, 0, 4, 5, 7, 0, 4, 6, 7];
 
 export type SurfaceMesh = {
   /** x, y, z per vertex, mm, Y-up */
   positions: Float64Array;
   /** three vertex indices per triangle, counter-clockwise seen from outside */
   indices: Uint32Array;
+  /** unit normals per vertex from the density gradient (smooth shading); only when asked for */
+  normals?: Float32Array;
 };
 
 export type CellBox = { i0: number; j0: number; k0: number; i1: number; j1: number; k1: number };
 
+// Work buffers, reused between calls and grown as needed.
+let edgeVertex = new Int32Array(0);
+let P = new Float64Array(3 * 4096), N = new Float32Array(3 * 4096), I = new Uint32Array(3 * 8192);
+
 /** Mesh the cells in a box (cell (i, j, k) spans samples i..i+1 and so on; the box is
  *  half-open and clipped to the grid). The whole grid by default. */
-export function meshClay(clay: Clay, box?: CellBox): SurfaceMesh {
-  const { nx, ny, nz, data: D } = clay;
+export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): SurfaceMesh {
+  const { nx, ny, nz, cell, data: D } = clay;
   const i0 = Math.max(0, box?.i0 ?? 0), j0 = Math.max(0, box?.j0 ?? 0), k0 = Math.max(0, box?.k0 ?? 0);
   const i1 = Math.min(nx - 1, box?.i1 ?? nx - 1), j1 = Math.min(ny - 1, box?.j1 ?? ny - 1), k1 = Math.min(nz - 1, box?.k1 ?? nz - 1);
   const sy = nx, sz = nx * ny;
-  const cornerOff = CORNER.map(([a, b, c]) => a + sy * b + sz * c);
-  const total = nx * ny * nz;
-  const pos: number[] = [];
-  const idx: number[] = [];
-  const vertexOf = new Map<number, number>();
-  const val = new Float64Array(8);
-  const ins = [0, 0, 0, 0], outs = [0, 0, 0, 0];
+  const off = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
+  const x0 = -((nx - 1) / 2) * cell, y0 = -0.5 * cell, z0 = -((nz - 1) / 2) * cell; // position of sample (0, 0, 0)
+  // One slot per grid edge in the box: the vertex on it, or -1. An edge runs from a sample to
+  // one of 7 neighbors (along an axis, a face diagonal or the main diagonal), so a slot is
+  // (sample in the box) * 7 + (which neighbor). Much faster than a map.
+  const bw = i1 - i0 + 1, bh = j1 - j0 + 1, bd = k1 - k0 + 1;
+  const slots = bw > 0 && bh > 0 && bd > 0 ? bw * bh * bd * 7 : 0;
+  if (edgeVertex.length < slots) edgeVertex = new Int32Array(slots);
+  edgeVertex.fill(-1, 0, slots);
+  const val = [0, 0, 0, 0, 0, 0, 0, 0];
+  let nv = 0, ni = 0; // vertices and indices so far
+  let ci = 0, cj = 0, ck = 0; // the cell being meshed
 
-  /** the vertex on the grid edge between samples a and b (sample indices) */
-  const vertex = (a: number, b: number): number => {
-    const lo = a < b ? a : b, hi = a < b ? b : a;
-    const key = lo * total + hi; // exact: both are below 2^26 for any grid we make
-    let v = vertexOf.get(key);
-    if (v !== undefined) return v;
-    const t = (ISO - D[lo]) / (D[hi] - D[lo]);
-    const li = lo % nx, lj = Math.floor(lo / nx) % ny, lk = Math.floor(lo / sz);
-    const hi_i = hi % nx, hj = Math.floor(hi / nx) % ny, hk = Math.floor(hi / sz);
-    v = pos.length / 3;
-    pos.push(
-      sampleX(clay, li + (hi_i - li) * t),
-      sampleY(clay, lj + (hj - lj) * t),
-      sampleZ(clay, lk + (hk - lk) * t),
-    );
-    vertexOf.set(key, v);
+  /** minus the density gradient at a sample (it points out of the clay), into g */
+  const g = [0, 0, 0];
+  const gradient = (i: number, j: number, k: number): void => {
+    const o = i + sy * j + sz * k;
+    g[0] = D[i > 0 ? o - 1 : o] - D[i < nx - 1 ? o + 1 : o];
+    g[1] = D[j > 0 ? o - sy : o] - D[j < ny - 1 ? o + sy : o];
+    g[2] = D[k > 0 ? o - sz : o] - D[k < nz - 1 ? o + sz : o];
+  };
+
+  /** the vertex on the edge between two corners of the current cell */
+  const vertex = (p: number, q: number): number => {
+    const a = p < q ? p : q, b = p < q ? q : p; // every edge of the split runs from a lower corner to a higher one
+    const dx = CX[b] - CX[a], dy = CY[b] - CY[a], dz = CZ[b] - CZ[a];
+    const li = ci + CX[a], lj = cj + CY[a], lk = ck + CZ[a];
+    const slot = ((li - i0) + bw * ((lj - j0) + bh * (lk - k0))) * 7 + dx + 2 * dy + 4 * dz - 1;
+    let v = edgeVertex[slot];
+    if (v >= 0) return v;
+    const t = (ISO - val[a]) / (val[b] - val[a]);
+    v = nv++;
+    const o = v * 3;
+    P[o] = x0 + (li + dx * t) * cell;
+    P[o + 1] = y0 + (lj + dy * t) * cell;
+    P[o + 2] = z0 + (lk + dz * t) * cell;
+    if (wantNormals) {
+      gradient(li, lj, lk);
+      const ax = g[0], ay = g[1], az = g[2];
+      gradient(li + dx, lj + dy, lk + dz);
+      const gx = ax + (g[0] - ax) * t, gy = ay + (g[1] - ay) * t, gz = az + (g[2] - az) * t;
+      const len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
+      N[o] = gx / len; N[o + 1] = gy / len; N[o + 2] = gz / len;
+    }
+    edgeVertex[slot] = v;
     return v;
   };
 
-  /** a triangle wound so its normal points from the clay (near `inP`) toward the air (`outP`) */
-  const tri = (a: number, b: number, c: number, inS: number, outS: number): void => {
-    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
-    const ux = pos[b * 3] - ax, uy = pos[b * 3 + 1] - ay, uz = pos[b * 3 + 2] - az;
-    const vx = pos[c * 3] - ax, vy = pos[c * 3 + 1] - ay, vz = pos[c * 3 + 2] - az;
-    const nxn = uy * vz - uz * vy, nyn = uz * vx - ux * vz, nzn = ux * vy - uy * vx;
-    // direction from an inside sample to an outside sample, in grid steps (same handedness as mm)
-    const dx = (outS % nx) - (inS % nx), dy = (Math.floor(outS / nx) % ny) - (Math.floor(inS / nx) % ny), dz = Math.floor(outS / sz) - Math.floor(inS / sz);
-    if (nxn * dx + nyn * dy + nzn * dz >= 0) idx.push(a, b, c);
-    else idx.push(a, c, b);
+  /** a triangle wound so its normal points from the clay (corner `inC`) toward the air (`outC`) */
+  const tri = (a: number, b: number, c: number, inC: number, outC: number): void => {
+    const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az;
+    const vx = P[c * 3] - ax, vy = P[c * 3 + 1] - ay, vz = P[c * 3 + 2] - az;
+    const dot = (uy * vz - uz * vy) * (CX[outC] - CX[inC]) + (uz * vx - ux * vz) * (CY[outC] - CY[inC]) + (ux * vy - uy * vx) * (CZ[outC] - CZ[inC]);
+    I[ni] = a;
+    if (dot >= 0) { I[ni + 1] = b; I[ni + 2] = c; } else { I[ni + 1] = c; I[ni + 2] = b; }
+    ni += 3;
   };
 
+  const o1 = off[1], o2 = off[2], o3 = off[3], o4 = off[4], o5 = off[5], o6 = off[6], o7 = off[7];
+  const ins = [0, 0, 0, 0], outs = [0, 0, 0, 0];
   for (let k = k0; k < k1; k++) for (let j = j0; j < j1; j++) {
     let base = i0 + sy * j + sz * k;
     for (let i = i0; i < i1; i++, base++) {
-      let inside = 0;
-      for (let c = 0; c < 8; c++) { val[c] = D[base + cornerOff[c]]; if (val[c] > ISO) inside++; }
-      if (inside === 0 || inside === 8) continue;
-      for (const t of TETS) {
-        let ni = 0, no = 0;
+      // most cells are all air or all clay: tell with as little work as possible
+      const in0 = D[base] > ISO;
+      if (in0 === D[base + o7] > ISO && in0 === D[base + o1] > ISO && in0 === D[base + o2] > ISO && in0 === D[base + o3] > ISO
+        && in0 === D[base + o4] > ISO && in0 === D[base + o5] > ISO && in0 === D[base + o6] > ISO) continue;
+      // room for this cell: at most 19 new vertices and 12 triangles
+      if (nv * 3 + 60 > P.length) { P = grow(P); N = grow(N); }
+      if (ni + 36 > I.length) I = grow(I);
+      ci = i; cj = j; ck = k;
+      for (let c = 0; c < 8; c++) val[c] = D[base + off[c]];
+      for (let t = 0; t < 24; t += 4) {
+        let nIn = 0, nOut = 0;
         for (let q = 0; q < 4; q++) {
-          const c = t[q];
-          if (val[c] > ISO) ins[ni++] = base + cornerOff[c]; else outs[no++] = base + cornerOff[c];
+          const c = TETS[t + q];
+          if (val[c] > ISO) ins[nIn++] = c; else outs[nOut++] = c;
         }
-        if (ni === 0 || ni === 4) continue;
-        if (ni === 1) {
+        if (nIn === 0 || nIn === 4) continue;
+        if (nIn === 1) {
           tri(vertex(ins[0], outs[0]), vertex(ins[0], outs[1]), vertex(ins[0], outs[2]), ins[0], outs[0]);
-        } else if (ni === 3) {
+        } else if (nIn === 3) {
           tri(vertex(outs[0], ins[0]), vertex(outs[0], ins[1]), vertex(outs[0], ins[2]), ins[0], outs[0]);
         } else {
           // two in, two out: a quad around the four crossing edges
@@ -99,36 +131,19 @@ export function meshClay(clay: Clay, box?: CellBox): SurfaceMesh {
       }
     }
   }
-  return { positions: Float64Array.from(pos), indices: Uint32Array.from(idx) };
+  const mesh: SurfaceMesh = { positions: P.slice(0, nv * 3), indices: I.slice(0, ni) };
+  if (wantNormals) mesh.normals = N.slice(0, nv * 3);
+  return mesh;
+}
+
+function grow<T extends Float64Array | Float32Array | Uint32Array>(a: T): T {
+  const b = new (a.constructor as new (n: number) => T)(a.length * 2);
+  b.set(a);
+  return b;
 }
 
 /** The whole clay as an export-ready mesh (the type the STL writer and the checks take). */
 export function clayMesh(clay: Clay): Mesh {
   const m = meshClay(clay);
   return { positions: m.positions, indices: m.indices, rowStart: [] };
-}
-
-/** Unit normals per vertex from the density gradient (smooth shading, for display only). */
-export function surfaceNormals(clay: Clay, positions: Float64Array): Float32Array {
-  const { nx, ny, nz, cell, data: D } = clay;
-  const sy = nx, sz = nx * ny;
-  const out = new Float32Array(positions.length);
-  const at = (fi: number, fj: number, fk: number): number => {
-    const i = Math.min(nx - 2, Math.max(0, Math.floor(fi))), j = Math.min(ny - 2, Math.max(0, Math.floor(fj))), k = Math.min(nz - 2, Math.max(0, Math.floor(fk)));
-    const u = Math.min(1, Math.max(0, fi - i)), v = Math.min(1, Math.max(0, fj - j)), w = Math.min(1, Math.max(0, fk - k));
-    const o = i + sy * j + sz * k;
-    const a = D[o] * (1 - u) + D[o + 1] * u, b = D[o + sy] * (1 - u) + D[o + sy + 1] * u;
-    const e = D[o + sz] * (1 - u) + D[o + sz + 1] * u, f = D[o + sz + sy] * (1 - u) + D[o + sz + sy + 1] * u;
-    return (a * (1 - v) + b * v) * (1 - w) + (e * (1 - v) + f * v) * w;
-  };
-  for (let p = 0; p < positions.length; p += 3) {
-    const fi = positions[p] / cell + (nx - 1) / 2, fj = positions[p + 1] / cell + 0.5, fk = positions[p + 2] / cell + (nz - 1) / 2;
-    // the density falls toward the air, so the outward normal is minus the gradient
-    const gx = at(fi - 1, fj, fk) - at(fi + 1, fj, fk);
-    const gy = at(fi, fj - 1, fk) - at(fi, fj + 1, fk);
-    const gz = at(fi, fj, fk - 1) - at(fi, fj, fk + 1);
-    const len = Math.hypot(gx, gy, gz) || 1;
-    out[p] = gx / len; out[p + 1] = gy / len; out[p + 2] = gz / len;
-  }
-  return out;
 }
