@@ -112,7 +112,7 @@ export class PerfRecorder {
     this.log = new PerfLog(now);
     this.hiddenAt = document.hidden ? now : null;
     this.wrapGl();
-    this.tracker.onSample = (ms, copyMs, hands) => this.log?.detects.push({ t: performance.now(), ms, copyMs, hands });
+    this.tracker.onSample = (ms, copyMs, hands, latencyMs) => this.log?.detects.push({ t: performance.now(), ms, copyMs, hands, latencyMs });
     if (PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
       this.observer = new PerformanceObserver(list => {
         for (const e of list.getEntries()) this.log?.longTasks.push(e.duration);
@@ -274,7 +274,7 @@ export class PerfRecorder {
       pixelRatio: Math.round(this.renderer.getPixelRatio() * 100) / 100,
       devicePixelRatio: Math.round(devicePixelRatio * 100) / 100,
       canvas: `${c.width}x${c.height}`,
-      delegate: this.tracker.delegate ?? 'not loaded',
+      delegate: this.tracker.delegate ? `${this.tracker.delegate} in ${this.tracker.mode === 'worker' ? 'a worker' : 'the main thread'}` : 'not loaded',
       detectSize: this.tracker.detectSize || '–',
       gpu,
       gpuTimer: !this.timer ? 'not exposed by this browser (EXT_disjoint_timer_query_webgl2)' : log.gpuMs.length ? '' : 'no readings (the GPU reported a disjoint timer)',

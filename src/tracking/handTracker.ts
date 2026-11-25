@@ -1,14 +1,22 @@
-// MediaPipe HandLandmarker in the page (GPU delegate, CPU fallback), at most ~30 Hz.
-// Video frames are processed here and never leave the browser.
+// MediaPipe HandLandmarker, at most ~30 Hz. Video frames are processed in this page and never
+// leave the browser.
 //
-// Runs on the main thread, scheduled per camera frame with requestVideoFrameCallback so it
-// interleaves with rendering instead of adding to a render frame. Measured 2026-11-24 on an
-// Intel Iris Plus Mac: ~36 ms per detection here, vs ~250-290 ms in a module Web Worker
-// (GPU or CPU delegate), so a worker is not worth it on this class of machine.
+// By default the model runs in a Web Worker (handWorker.ts, prompts/05 Step 1): each camera
+// frame is shrunk on the GPU with createImageBitmap and handed over, so a detection (about
+// 40 ms with two hands on an Intel Iris Plus Mac, perf report 2026-11-25) no longer blocks
+// rendering. One frame is in flight at a time. If the worker can't start, or with
+// ?tracker=main, the model runs on the main thread as before, scheduled per camera frame with
+// requestVideoFrameCallback.
+//
+// An earlier worker try (2026-11-24) measured 250-290 ms per detection, but in a headless
+// Chrome on the GPU with a fake camera and full 1280x720 frames (52 ms just to make each
+// bitmap); not in a real browser, so it said nothing about a worker as such.
 
 import type { HandLandmarker } from '@mediapipe/tasks-vision';
 import { assignSides, isPlausibleHand } from './hands';
 import type { HandednessLabel, Side } from './handedness';
+import type { HandWorkerRequest, HandWorkerResponse, RawHand } from './handWorker';
+import { landmarkerOptions, type Delegate } from './landmarkerOptions';
 import { LANDMARK_FILTER, LandmarkSmoother, type Landmark, type OneEuroParams } from './oneEuro';
 
 export type TrackedHand = {
@@ -30,13 +38,24 @@ const FORGET_MS = 300;
 const WARMUP_S = 0.25;
 /** consecutive frames of impossible output before the tracking graph is reset */
 const RESET_AFTER = 3;
+/** a frame in the worker this long is lost (the worker hung or was busy loading): send another */
+const IN_FLIGHT_GIVE_UP_MS = 2000;
 
-/** Diagnostics overrides from the page URL: ?delegate=cpu|gpu&detectWidth=480 */
-function urlOptions(): { delegate: 'GPU' | 'CPU' | null; detectWidth: number | null } {
+/** Diagnostics overrides from the page URL: ?delegate=cpu|gpu&detectWidth=480&tracker=main|worker */
+function urlOptions(): { delegate: Delegate | null; detectWidth: number | null; tracker: 'main' | 'worker' | null } {
   const q = new URLSearchParams(location.search);
   const d = q.get('delegate')?.toUpperCase();
   const w = Number(q.get('detectWidth'));
-  return { delegate: d === 'GPU' || d === 'CPU' ? d : null, detectWidth: w >= 64 && w <= 1920 ? w : null };
+  const t = q.get('tracker');
+  return {
+    delegate: d === 'GPU' || d === 'CPU' ? d : null,
+    detectWidth: w >= 64 && w <= 1920 ? w : null,
+    tracker: t === 'main' || t === 'worker' ? t : null,
+  };
+}
+
+function workerSupported(): boolean {
+  return typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function';
 }
 
 type VideoWithRvfc = HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number; cancelVideoFrameCallback?: (h: number) => void };
@@ -45,19 +64,23 @@ export class HandTracker {
   state: TrackerState = 'idle';
   error = '';
   hands: TrackedHand[] = [];
-  delegate: 'GPU' | 'CPU' | null = null;
-  /** last detection duration, ms */
+  delegate: Delegate | null = null;
+  /** where the model runs */
+  mode: 'worker' | 'main' = 'main';
+  /** last detection duration, ms (with the worker: the model's time there) */
   lastDetectMs = 0;
   /** detections per second, smoothed */
   rateHz = 0;
   /** counts tracking frames: changes whenever `hands` is refreshed */
   seq = 0;
-  /** time of the latest tracking frame, ms (performance.now clock) */
+  /** time of the latest tracking frame, ms (performance.now clock): when its camera frame was taken */
   sampleMs = 0;
-  /** called after each detection (the perf report): model ms, camera frame copy ms, hands found */
-  onSample: ((detectMs: number, copyMs: number, hands: number) => void) | null = null;
+  /** called after each detection (the perf report): model ms, camera frame copy ms, hands
+   *  found, and ms from taking the camera frame to having its landmarks */
+  onSample: ((detectMs: number, copyMs: number, hands: number, latencyMs: number) => void) | null = null;
 
   private lm: HandLandmarker | null = null;
+  private worker: Worker | null = null;
   private loading: Promise<void> | null = null;
   private video: VideoWithRvfc | null = null;
   private rvfc = 0;
@@ -73,6 +96,11 @@ export class HandTracker {
   private small: HTMLCanvasElement | null = null;
   private startedAt: number | null = null;
   private badFrames = 0;
+  private preferCpu = false;
+  /** the worker frame in flight: when it was sent, and how long making its bitmap took */
+  private inFlight: { ts: number; copyMs: number; gen: number } | null = null;
+  /** bumped by start and stop, so a late worker result for an old session is dropped */
+  private gen = 0;
 
   /** Landmark smoothing (live-tunable). */
   setFilter(p: OneEuroParams = LANDMARK_FILTER): void {
@@ -96,6 +124,7 @@ export class HandTracker {
     if (Math.abs(c - this.confidence) < 1e-6) return;
     this.confidence = c;
     void this.lm?.setOptions({ minHandPresenceConfidence: c, minTrackingConfidence: c });
+    this.post({ type: 'confidence', value: c });
   }
 
   /** Run the model on the CPU even where the GPU works (safe graphics): it then takes nothing
@@ -103,17 +132,18 @@ export class HandTracker {
   setPreferCpu(on: boolean): void {
     if (on === this.preferCpu) return;
     this.preferCpu = on;
-    if (!this.lm && !this.loading) return;
+    if (!this.lm && !this.worker && !this.loading) return;
     const video = this.video;
     this.stop();
     const old = this.lm;
     this.lm = null;
+    this.worker?.terminate();
+    this.worker = null;
     this.loading = null;
     this.state = 'idle';
     void Promise.resolve(old?.close()).catch(() => {});
     if (video) this.start(video);
   }
-  private preferCpu = false;
 
   load(): Promise<void> {
     this.loading ??= this.doLoad();
@@ -133,6 +163,8 @@ export class HandTracker {
     this.rvfc = 0;
     this.video = null;
     this.hands = [];
+    this.inFlight = null;
+    this.gen++;
     this.seq++;
   }
 
@@ -154,21 +186,30 @@ export class HandTracker {
     });
   }
 
+  private wantedDelegate(): Delegate | 'auto' {
+    return this.opts.delegate === 'CPU' || (this.preferCpu && this.opts.delegate !== 'GPU') ? 'CPU' : 'auto';
+  }
+
   private async doLoad(): Promise<void> {
     this.state = 'loading';
+    const base = new URL(import.meta.env.BASE_URL + 'mediapipe/', location.href).href;
+    if (this.opts.tracker !== 'main' && workerSupported()) {
+      try {
+        this.delegate = await this.loadWorker(base);
+        this.mode = 'worker';
+        this.state = 'ready';
+        return;
+      } catch {
+        this.worker?.terminate();
+        this.worker = null; // fall back to the main thread
+      }
+    }
     try {
       const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
-      const base = import.meta.env.BASE_URL + 'mediapipe/';
       const fileset = await FilesetResolver.forVisionTasks(base + 'wasm');
-      const make = (delegate: 'GPU' | 'CPU') => HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: base + 'hand_landmarker.task', delegate },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: this.confidence,
-        minTrackingConfidence: this.confidence,
-      });
-      if (this.opts.delegate === 'CPU' || (this.preferCpu && this.opts.delegate !== 'GPU')) {
+      const make = (d: Delegate) => HandLandmarker.createFromOptions(fileset, landmarkerOptions(base, d, this.confidence));
+      const want = this.wantedDelegate();
+      if (want === 'CPU') {
         this.lm = await make('CPU');
         this.delegate = 'CPU';
       } else {
@@ -180,12 +221,37 @@ export class HandTracker {
           this.delegate = 'CPU';
         }
       }
+      this.mode = 'main';
       this.state = 'ready';
     } catch (e) {
       this.state = 'error';
       this.error = e instanceof Error ? e.message : String(e);
       this.loading = null;
     }
+  }
+
+  /** Start the worker and wait until its model is loaded. Resolves with the delegate it got. */
+  private loadWorker(base: string): Promise<Delegate> {
+    const w = new Worker(new URL('./handWorker.ts', import.meta.url), { type: 'module' });
+    this.worker = w;
+    return new Promise((resolve, reject) => {
+      w.onerror = e => { e.preventDefault(); reject(new Error(e.message || 'the tracking worker failed to start')); };
+      w.onmessage = (e: MessageEvent<HandWorkerResponse>) => {
+        const msg = e.data;
+        if (msg.type === 'ready') {
+          w.onmessage = ev => this.onWorkerMessage(ev.data as HandWorkerResponse);
+          w.onerror = ev => { ev.preventDefault(); this.inFlight = null; };
+          resolve(msg.delegate);
+        } else if (msg.type === 'error') {
+          reject(new Error(msg.message));
+        }
+      };
+      this.post({ type: 'init', base, delegate: this.wantedDelegate(), confidence: this.confidence });
+    });
+  }
+
+  private post(msg: HandWorkerRequest, transfer: Transferable[] = []): void {
+    this.worker?.postMessage(msg, transfer);
   }
 
   /** The video itself, or a downscaled copy (landmarks are normalized, so they don't change). */
@@ -198,47 +264,103 @@ export class HandTracker {
     return this.small;
   }
 
-  private detect(nowMs: number): void {
-    const v = this.video;
-    if (!this.lm || !v || v.readyState < v.HAVE_CURRENT_DATA) return;
+  /** This camera frame is due for tracking: not too soon, not a repeat, not in warm-up. */
+  private due(v: HTMLVideoElement, nowMs: number): boolean {
+    if (v.readyState < v.HAVE_CURRENT_DATA) return false;
     this.startedAt ??= v.currentTime;
-    if (v.currentTime - this.startedAt < WARMUP_S) return;
-    if (nowMs - this.lastRun < MIN_INTERVAL_MS || v.currentTime === this.lastVideoTime) return;
+    if (v.currentTime - this.startedAt < WARMUP_S) return false;
+    if (nowMs - this.lastRun < MIN_INTERVAL_MS || v.currentTime === this.lastVideoTime) return false;
     if (this.lastRun > 0) this.rateHz += (1000 / Math.max(1, nowMs - this.lastRun) - this.rateHz) * 0.1;
     this.lastRun = nowMs;
     this.lastVideoTime = v.currentTime;
+    return true;
+  }
+
+  private detect(nowMs: number): void {
+    const v = this.video;
+    if (!v) return;
+    if (this.mode === 'worker') { this.send(v, nowMs); return; }
+    if (!this.lm || !this.due(v, nowMs)) return;
     const t0 = performance.now();
     const frame = this.frameFor(v);
     const t1 = performance.now();
     const res = this.lm.detectForVideo(frame, Math.round(nowMs));
     const t2 = performance.now();
     this.lastDetectMs = t2 - t0;
+    const raw: RawHand[] = res.landmarks.map((pts, i) => ({
+      label: res.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right',
+      score: res.handedness[i]?.[0]?.score ?? 0,
+      landmarks: pts,
+    }));
+    this.accept(raw, nowMs);
+    this.onSample?.(t2 - t1, t1 - t0, this.hands.length, t2 - nowMs);
+  }
 
+  /** Worker mode: shrink this camera frame on the GPU and hand it to the worker. */
+  private send(v: HTMLVideoElement, nowMs: number): void {
+    if (!this.worker) return;
+    if (this.inFlight) {
+      if (nowMs - this.inFlight.ts < IN_FLIGHT_GIVE_UP_MS) return;
+      this.inFlight = null;
+    }
+    if (!this.due(v, nowMs)) return;
+    const gen = this.gen;
+    const flight = { ts: nowMs, copyMs: 0, gen };
+    this.inFlight = flight;
+    const scaled = this.detectWidth && v.videoWidth > this.detectWidth
+      ? { resizeWidth: this.detectWidth, resizeHeight: Math.round((this.detectWidth * v.videoHeight) / v.videoWidth), resizeQuality: 'low' as const }
+      : undefined;
+    const t0 = performance.now();
+    (scaled ? createImageBitmap(v, scaled) : createImageBitmap(v)).then(
+      bitmap => {
+        if (this.inFlight !== flight || this.gen !== gen) { bitmap.close(); return; }
+        flight.copyMs = performance.now() - t0;
+        this.post({ type: 'frame', bitmap, ts: nowMs }, [bitmap]);
+      },
+      () => { if (this.inFlight === flight) this.inFlight = null; },
+    );
+  }
+
+  private onWorkerMessage(msg: HandWorkerResponse): void {
+    if (msg.type !== 'result' && msg.type !== 'dropped') return;
+    const flight = this.inFlight;
+    if (!flight || flight.ts !== msg.ts) return; // from a frame given up on, or before a stop
+    this.inFlight = null;
+    if (msg.type === 'dropped' || flight.gen !== this.gen || !this.video) return;
+    this.lastDetectMs = msg.detectMs;
+    this.accept(msg.hands, msg.ts);
+    this.onSample?.(msg.detectMs, flight.copyMs, this.hands.length, performance.now() - msg.ts);
+  }
+
+  /** Turn one frame's raw detections into the user's smoothed left and right hands.
+   *  `sampleMs`: when the camera frame was taken. */
+  private accept(raw: RawHand[], sampleMs: number): void {
     // drop impossible output; if it persists, VIDEO-mode tracking has locked onto it, so reset
-    const keep = res.landmarks.map(isPlausibleHand);
+    const keep = raw.map(h => isPlausibleHand(h.landmarks));
     if (keep.some(k => !k)) {
       if (++this.badFrames >= RESET_AFTER) {
         this.badFrames = 0;
-        void this.lm.setOptions({ numHands: 2 }); // rebuilds the graph, which clears tracked hands
+        // rebuilds the graph, which clears tracked hands
+        if (this.lm) void this.lm.setOptions({ numHands: 2 });
+        else this.post({ type: 'reset' });
       }
     } else {
       this.badFrames = 0;
     }
     const idx = keep.flatMap((k, i) => (k ? [i] : []));
     const dets = idx.map(i => ({
-      label: (res.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right') as HandednessLabel,
-      score: res.handedness[i]?.[0]?.score ?? 0,
-      wristX: res.landmarks[i][0].x,
+      label: raw[i].label as HandednessLabel,
+      score: raw[i].score,
+      wristX: raw[i].landmarks[0].x,
     }));
-    const t = nowMs / 1000;
+    const t = sampleMs / 1000;
     this.seq++;
-    this.sampleMs = nowMs;
+    this.sampleMs = sampleMs;
     this.hands = assignSides(dets).map((side, i) => {
-      if (nowMs - this.lastSeen[side] > FORGET_MS) this.smoothers[side].reset();
-      this.lastSeen[side] = nowMs;
-      const pts = res.landmarks[idx[i]].map(p => ({ x: p.x, y: p.y, z: p.z }));
+      if (sampleMs - this.lastSeen[side] > FORGET_MS) this.smoothers[side].reset();
+      this.lastSeen[side] = sampleMs;
+      const pts = raw[idx[i]].landmarks.map(p => ({ x: p.x, y: p.y, z: p.z }));
       return { side, score: dets[i].score, landmarks: this.smoothers[side].smooth(pts, t) };
     });
-    this.onSample?.(t2 - t1, t1 - t0, this.hands.length);
   }
 }

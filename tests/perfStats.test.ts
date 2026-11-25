@@ -53,12 +53,12 @@ describe('PerfLog and formatReport', () => {
     const log = new PerfLog(0);
     log.add('sculpt', 1.5);
     log.endFrame({ interval: 33, work: 20, hands: 2, acting: true, calls: 180, triangles: 250_000 });
-    log.detects.push({ t: 0, ms: 36, copyMs: 1, hands: 2 }, { t: 40, ms: 34, copyMs: 1, hands: 2 });
+    log.detects.push({ t: 0, ms: 36, copyMs: 1, hands: 2, latencyMs: 40 }, { t: 40, ms: 34, copyMs: 1, hands: 2, latencyMs: 38 });
     log.longTasks.push(60, 40);
     log.gpuMs.push(8);
     log.endMs = 10_000;
     const text = formatReport(log, ENV);
-    for (const s of ['tracking: detect', 'sculpt', 'whole frame: work', 'whole frame: interval', 'tracking rate: 2 hands',
+    for (const s of ['tracking: detect', 'tracking: frame to landmarks', 'sculpt', 'whole frame: work', 'whole frame: interval', 'tracking rate: 2 hands',
       'draw calls: avg 180', 'long tasks: 2', 'over 50 ms: 1', 'GPU frame time', 'pixel ratio 1', 'delegate GPU', 'Intel Iris Plus']) {
       expect(text).toContain(s);
     }

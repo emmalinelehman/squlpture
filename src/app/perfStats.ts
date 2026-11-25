@@ -28,8 +28,8 @@ export const FRAME_PHASES = [
 export type FramePhase = (typeof FRAME_PHASES)[number][0];
 
 /** One hand detection: when it ran, how long the model took, how long copying the camera
- *  frame for it took, and how many hands it found. */
-export type DetectSample = { t: number; ms: number; copyMs: number; hands: number };
+ *  frame for it took, how many hands it found, and ms from camera frame to landmarks. */
+export type DetectSample = { t: number; ms: number; copyMs: number; hands: number; latencyMs?: number };
 
 export type FrameSample = {
   /** time since the previous rendered frame, ms */
@@ -156,6 +156,8 @@ export function formatReport(log: PerfLog, env: PerfEnv): string {
   lines.push(pad('phase', 32) + num('runs/s', 7) + num('avg ms', 9) + num('p95 ms', 9) + num('max ms', 9));
   lines.push(row('tracking: detect', log.detects.length / secs, summarize(log.detects.map(d => d.ms))));
   lines.push(row('tracking: camera frame copy', log.detects.length / secs, summarize(log.detects.map(d => d.copyMs))));
+  const lat = log.detects.flatMap(d => (d.latencyMs === undefined ? [] : [d.latencyMs]));
+  if (lat.length) lines.push(row('tracking: frame to landmarks', lat.length / secs, summarize(lat)));
   for (const [key, name] of FRAME_PHASES) {
     const xs = log.phases.get(key);
     if (xs?.length) lines.push(row(name, xs.length / secs, summarize(xs)));
