@@ -20,11 +20,16 @@ export const TINTS: { name: string; hex: string }[] = [
 ];
 
 export type Look = { material: MaterialId; tint: string };
-export const DEFAULT_LOOK: Look = { material: 'resin', tint: TINTS[0].hex };
+/** Semi-transparent rose resin: soft against a webcam image. */
+export const DEFAULT_LOOK: Look = { material: 'resin', tint: '#ff8ea4' };
+/** The default before it changed (hard white-blue). A saved look equal to it was never chosen,
+ *  so it moves to the new default. */
+const OLD_DEFAULT_TINT = '#cfe2ff';
 
 /** A saved look, or the default if it names a material or tint we don't have. */
 export function validLook(v: unknown): Look {
   const o = (v ?? {}) as Partial<Look>;
+  if (o.material === 'resin' && o.tint === OLD_DEFAULT_TINT) return { ...DEFAULT_LOOK };
   return {
     material: typeof o.material === 'string' && o.material in MATERIALS ? o.material : DEFAULT_LOOK.material,
     tint: TINTS.some(t => t.hex === o.tint) ? (o.tint as string) : DEFAULT_LOOK.tint,

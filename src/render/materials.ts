@@ -14,13 +14,14 @@ export function makeMaterial(id: MaterialId, tint: string, simple = false): THRE
   let m: THREE.MeshPhysicalMaterial;
   switch (simple && MATERIALS[id].translucent ? `${id}-simple` : id) {
     case 'resin-simple':
-      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.4, clearcoat: 0.4, clearcoatRoughness: 0.25, transparent: true, opacity: 0.86 });
+      // see-through like the resin preset, with soft, wide highlights
+      m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.55, sheen: 0.6, sheenColor: c, sheenRoughness: 0.8, clearcoat: 0.15, clearcoatRoughness: 0.5, transparent: true, opacity: 0.62, envMapIntensity: 0.7 });
       break;
     case 'petg-simple':
       m = new THREE.MeshPhysicalMaterial({ color: c.clone().lerp(new THREE.Color(0xffffff), 0.5), roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.04, transparent: true, opacity: 0.42 });
       break;
     case 'resin':
-      m = new THREE.MeshPhysicalMaterial({ color: c, transmission: 0.8, roughness: 0.4, thickness: 1.4, ior: 1.5, attenuationColor: c, attenuationDistance: 1.4, clearcoat: 0.4, clearcoatRoughness: 0.25 });
+      m = new THREE.MeshPhysicalMaterial({ color: c, transmission: 0.85, roughness: 0.5, thickness: 1.4, ior: 1.45, attenuationColor: c, attenuationDistance: 1.6, clearcoat: 0.15, clearcoatRoughness: 0.5, envMapIntensity: 0.8 });
       break;
     case 'petg':
       m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 1, roughness: 0.05, thickness: 1.0, ior: 1.57, attenuationColor: c, attenuationDistance: 0.8, clearcoat: 1, clearcoatRoughness: 0.04 });
@@ -32,7 +33,9 @@ export function makeMaterial(id: MaterialId, tint: string, simple = false): THRE
       m = new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.55, clearcoat: 1, clearcoatRoughness: 0.04 });
       break;
   }
-  m.side = THREE.DoubleSide;
+  // the clay's surface is closed and faces outward everywhere, inside a vessel too, so only
+  // front faces are drawn: with a see-through material the back faces showed as dark speckle
+  m.side = THREE.FrontSide;
   m.vertexColors = true; // white, except the overhang tint
   return m;
 }

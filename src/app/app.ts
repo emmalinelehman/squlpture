@@ -333,7 +333,9 @@ export class App {
    *  unless full graphics was chosen. Hand tracking and the transmission material share the
    *  GPU; together they reset it on an Intel Iris Plus Mac, which can take the machine down. */
   private updateGraphics(): void {
-    this.stage.setSimple(this.simpleMaterial || (this.camera.state === 'live' && !this.fullGraphics));
+    // the simpler material while the camera runs, but at full resolution: 1x on a Retina screen
+    // looks jagged, and the simple material is cheap. 1x only in the performance fallback.
+    this.stage.setSimple(this.simpleMaterial || (this.camera.state === 'live' && !this.fullGraphics), this.simpleMaterial);
   }
 
   setTuning(t: Tuning): void {
@@ -736,6 +738,7 @@ export class App {
       : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);
+    this.stage.hands.update(live ? this.tracker.hands : [], this.tracker.seq, this.camera.video, this.backdrop.texture, innerWidth, innerHeight);
     // each contact as the overlay colors it: what it does, or idle while it is ignored
     const modes = new Map([...frame.states].map(([id, state]) => [id, state === 'idle' ? 'idle' : kindOf.get(id) ?? 'push']));
     this.debugOverlay.draw(live ? this.tracker.hands : [], this.camera.video, modes, {

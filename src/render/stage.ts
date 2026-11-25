@@ -11,6 +11,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { shapeOutline, type Clay, type PrinterProfile, type SampleBox, type Shape } from '../geometry';
 import { CHUNK_CELLS, buildChunkGeometry } from './clayGeometry';
 import { buildDisplayGeometry } from './formGeometry';
+import { HandOverlay } from './handOverlay';
 import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
 
 export const SCENE_SCALE = 0.024; // scene units per mm
@@ -34,8 +35,13 @@ export class Stage {
 
   private readonly spin = new THREE.Group(); // turns with the turntable
   private readonly form = new THREE.Group(); // mm -> scene units
-  /** the clay's surface, one mesh per block of cells, so a touch rebuilds only what it changed */
-  private readonly chunks = new Map<number, THREE.Mesh>();
+  /** the clay's surface, one mesh per block of cells, so a touch rebuilds only what it changed.
+   *  `depth` draws the same block into the depth buffer first, so a see-through material only
+   *  shows the surface nearest the camera, evenly, instead of a speckle of back and front. */
+  private readonly chunks = new Map<number, { mesh: THREE.Mesh; depth: THREE.Mesh }>();
+  private readonly depthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  /** the user's hands, drawn over the form (render/handOverlay.ts) */
+  readonly hands = new HandOverlay();
   /** draw mode: a translucent preview of the form the stroke would make */
   private ghostMesh: THREE.Mesh | null = null;
   private readonly ghostMat = new THREE.MeshStandardMaterial({ color: 0xb49cff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 0.5 });
@@ -56,7 +62,7 @@ export class Stage {
   private fit = { targetY: 1.2, distance: 7 };
   private view = { targetY: 1.2, distance: 7 };
   framingLocked = false;
-  /** performance fallback: render at 1x CSS pixels */
+  /** performance fallback: render at 1x CSS pixels (jaggy on a Retina screen, so only then) */
   private lowRes = false;
   private reframing = false;
   /** reduced motion (SPEC.md 8): the camera jumps to its new framing instead of easing */
@@ -66,7 +72,7 @@ export class Stage {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.domElement.className = 'stage';
     this.renderer.domElement.setAttribute('role', 'img');
     this.renderer.domElement.setAttribute('aria-label', 'The spinning form. Shape it with your hands or the mouse.');
@@ -77,11 +83,14 @@ export class Stage {
     this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
     pm.dispose();
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.3);
-    key.position.set(3, 5, 4);
-    const rim = new THREE.DirectionalLight(0xcfe0ff, 2.2); // soft rim light so the outline reads
+    // soft light from above and the front, a gentle fill, and a faint rim so the outline reads
+    // against the video; no hard highlights
+    const key = new THREE.DirectionalLight(0xfff4ec, 0.9);
+    key.position.set(2, 5, 5);
+    const fill = new THREE.HemisphereLight(0xf2f4ff, 0x40363a, 0.8);
+    const rim = new THREE.DirectionalLight(0xdfe8ff, 0.9);
     rim.position.set(-3, 2.5, -5);
-    this.scene.add(key, rim);
+    this.scene.add(key, fill, rim);
 
     this.scene.add(this.spin);
     this.form.scale.setScalar(SCENE_SCALE);
@@ -116,6 +125,7 @@ export class Stage {
       this.scene.add(dot);
       this.tipDots.push(dot);
     }
+    this.scene.add(this.hands.mesh);
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -165,16 +175,20 @@ export class Stage {
     for (let c = c0; c <= c1; c++) for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
       const key = a + cx * (b + cy * c);
       const geo = buildChunkGeometry(clay, a, b, c, overhangDeg);
-      let mesh = this.chunks.get(key);
-      if (!geo) { if (mesh) mesh.visible = false; continue; }
-      if (mesh) {
-        mesh.geometry.dispose();
-        mesh.geometry = geo;
-        mesh.visible = true;
+      const chunk = this.chunks.get(key);
+      if (!geo) { if (chunk) chunk.mesh.visible = chunk.depth.visible = false; continue; }
+      if (chunk) {
+        chunk.mesh.geometry.dispose();
+        chunk.mesh.geometry = chunk.depth.geometry = geo;
+        chunk.mesh.visible = true;
+        chunk.depth.visible = this.material.transparent;
       } else {
-        mesh = new THREE.Mesh(geo, this.material);
-        this.chunks.set(key, mesh);
-        this.form.add(mesh);
+        const mesh = new THREE.Mesh(geo, this.material);
+        const depth = new THREE.Mesh(geo, this.depthMat);
+        depth.renderOrder = -1;
+        depth.visible = this.material.transparent;
+        this.chunks.set(key, { mesh, depth });
+        this.form.add(depth, mesh);
       }
     }
   }
@@ -208,15 +222,20 @@ export class Stage {
     this.look = look;
     this.material.dispose();
     this.material = makeMaterial(look.material, look.tint, this.simple);
-    for (const mesh of this.chunks.values()) mesh.material = this.material;
+    for (const { mesh, depth } of this.chunks.values()) {
+      mesh.material = this.material;
+      depth.visible = mesh.visible && this.material.transparent;
+    }
   }
 
-  /** Performance fallback: translucent presets without transmission, rendered at 1x. */
-  setSimple(simple: boolean): void {
-    if (simple === this.simple) return;
+  /** `simple`: translucent presets without transmission (while the camera runs, and in the
+   *  performance fallback). `lowRes`: render at 1x CSS pixels (the performance fallback only). */
+  setSimple(simple: boolean, lowRes = simple): void {
+    if (simple === this.simple && lowRes === this.lowRes) return;
+    const look = simple !== this.simple;
     this.simple = simple;
-    this.lowRes = simple;
-    this.setLook(this.look);
+    this.lowRes = lowRes;
+    if (look) this.setLook(this.look);
     this.resize();
   }
 
@@ -267,8 +286,9 @@ export class Stage {
     const h = Math.max(heightMm, 110) * SCENE_SCALE;
     const r = Math.max(maxRadiusMm, 45) * SCENE_SCALE;
     const halfFov = THREE.MathUtils.degToRad(FOV / 2);
-    // the base sits 26% up from the bottom (clear of the dock), the frame height ends 90% up
-    const base = 0.26, top = 0.9;
+    // at chest height, not in front of the face: the base sits clear of the dock (18% up),
+    // the frame height ends 60% up
+    const base = 0.18, top = 0.6;
     const visible = Math.max(h / (top - base), (r * 3.6) / Math.max(this.camera.aspect, 0.4));
     this.fit = { targetY: visible * (0.5 - base), distance: visible / 2 / Math.tan(halfFov) };
   }
@@ -294,6 +314,7 @@ export class Stage {
     const tilt = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
     this.camera.position.set(0, this.view.targetY + Math.sin(tilt) * this.view.distance, Math.cos(tilt) * this.view.distance);
     this.camera.lookAt(0, this.view.targetY, 0);
+    this.hands.mesh.visible = this.hands.active;
     this.renderer.render(this.scene, this.camera);
   }
 }

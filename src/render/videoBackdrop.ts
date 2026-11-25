@@ -14,6 +14,11 @@ export class VideoBackdrop {
     private readonly fallback: THREE.Color,
   ) {}
 
+  /** The camera image as the scene draws it, or null before the first frame. */
+  get texture(): THREE.Texture | null {
+    return this.active ? this.videoTex : null;
+  }
+
   setActive(on: boolean): void {
     this.active = on;
     if (!on) {
