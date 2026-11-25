@@ -982,6 +982,9 @@ function readSafeGraphics(): boolean {
 
 /** Safe graphics: held at 1x and 30 fps. Otherwise 1x at 60 fps to start, up to 1.25x. */
 function newGovernor(safe: boolean): GraphicsGovernor {
+  // ?gfx=0|1|2: the highest level allowed, for measuring (perf report); it can still step down
+  const pin = Number(new URLSearchParams(location.search).get('gfx') ?? NaN);
+  if (Number.isInteger(pin) && pin >= 0 && pin < GFX_LEVELS.length) return new GraphicsGovernor(safe ? 0 : pin, safe ? 0 : pin);
   return safe ? new GraphicsGovernor(0, 0) : new GraphicsGovernor(1);
 }
 
