@@ -3,11 +3,12 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, radiusAt, shapeLimits, shapesEqual, touchShape,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, applyStroke, clampShape, exportFileName, presetShape, radiusAt, shapeLimits, shapesEqual, touchShape,
   type Contact, type ContactKind, type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape, type TouchFrame, type TouchMemory,
 } from '../geometry';
 import { HandControl } from '../gestures/handControl';
 import { handContacts } from '../gestures/handContacts';
+import { Pen } from '../gestures/pen';
 import { PalmMotion, SWIPE_MIN, swipeSpin } from '../gestures/swipe';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, shapingRate, stepSpin, togglePause, type Spin } from '../gestures/spin';
 import { FistHold } from '../gestures/fistHold';
@@ -37,6 +38,10 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const SIDES: Side[] = ['left', 'right'];
 /** an open hand only changes the speed when every contact is this far from the form, mm */
 const SWIPE_CLEAR_MM = 25;
+/** the ghost preview of a stroke is rebuilt this often while drawing, ms */
+const GHOST_EVERY_MS = 80;
+/** stroke and pen cursor color */
+const DRAW_COLOR = 0xb49cff;
 /** a touch session (one undo step) ends after this long without a change, ms */
 const TOUCH_SESSION_MS = 400;
 const TUNING_KEY = 'squlpture.tuning';
@@ -85,6 +90,13 @@ export class App {
   /** a touch session is one undo step: open from the first change until 400 ms without one */
   private touchOpen = false;
   private lastTouchMs = 0;
+  /** draw mode (prompts/02 Step 4): sketch one side of the form; touch shaping is off */
+  drawMode = false;
+  private readonly pen = new Pen();
+  /** the stroke in progress, on the axis plane in mm, and who is drawing it */
+  private stroke: { owner: Side | 'mouse'; points: Vec2[]; previewMs: number } | null = null;
+  /** where the pen would draw right now (the pinch or fingertip of a hand), for the cursor */
+  private penPos: Vec2 | null = null;
   private readonly palmMotion: Record<Side, PalmMotion> = { left: new PalmMotion(), right: new PalmMotion() };
   /** sideways palm speed of the hand that is swiping beside the form, view widths per second */
   private swipeVx = 0;
@@ -120,6 +132,7 @@ export class App {
     this.bindSpin();
     this.bindPresets();
     this.bindPointer();
+    this.bindDraw();
     this.bindHistory();
     this.exportPanel = new ExportPanel(this);
     this.lookPanel = new LookPanel(this);
@@ -481,11 +494,15 @@ export class App {
       this.touchMemory.delete('mouse'); // each drag is classified from where it starts
       this.drag = { kind: e.shiftKey ? 'pinch' : e.altKey ? 'palm' : 'tip', point: p, pointerId: e.pointerId };
       this.hover = p;
+      if (this.drawMode && !this.stroke) this.stroke = { owner: 'mouse', points: [{ ...p }], previewMs: 0 }; // a drag is a stroke
     });
     canvas.addEventListener('pointermove', e => {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
       this.hover = p;
-      if (this.drag && p && e.pointerId === this.drag.pointerId) this.drag.point = p;
+      if (this.drag && p && e.pointerId === this.drag.pointerId) {
+        this.drag.point = p;
+        if (this.stroke?.owner === 'mouse') this.addStrokePoint(p);
+      }
     });
     const end = (e: PointerEvent) => {
       if (this.drag && e.pointerId === this.drag.pointerId) this.endDrag();
@@ -513,7 +530,81 @@ export class App {
       this.stage.canvas.releasePointerCapture?.(this.drag.pointerId);
       this.drag = null;
     }
+    this.finishStroke(true);
     this.endTouch();
+  }
+
+  /** Draw mode on or off (the Draw button, D; Esc turns it off). A stroke in progress is dropped. */
+  setDrawMode(on: boolean): void {
+    if (on === this.drawMode) return;
+    this.finishStroke(false);
+    this.endDrag();
+    this.pen.reset();
+    this.penPos = null;
+    this.drawMode = on;
+    const b = $<HTMLButtonElement>('drawBtn');
+    b.setAttribute('aria-pressed', String(on));
+  }
+
+  private bindDraw(): void {
+    $('drawBtn').addEventListener('click', () => this.setDrawMode(!this.drawMode));
+    addEventListener('keydown', e => {
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'd') this.setDrawMode(!this.drawMode);
+      else if (e.key === 'Escape' && this.drawMode && !this.recorder.recording) this.setDrawMode(false);
+    });
+  }
+
+  private addStrokePoint(p: Vec2): void {
+    const pts = this.stroke?.points;
+    if (!pts) return;
+    const last = pts[pts.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) > 0.5) pts.push({ ...p });
+  }
+
+  /** The form the stroke in progress would make, or null if it is too short to mean anything. */
+  private strokeShape(): Shape | null {
+    if (!this.stroke) return null;
+    const profile = applyStroke(this.shape, this.stroke.points, {
+      limits: shapeLimits(this.shape, this.printer), smoothMm: this.tuning.drawSmoothMm, blendMm: this.tuning.drawBlendMm,
+    });
+    return profile ? this.clamped({ ...this.shape, ...profile }) : null;
+  }
+
+  /** End the stroke in progress. Applied, it edits the height range it covers, as one undo step. */
+  private finishStroke(apply: boolean): void {
+    if (!this.stroke) return;
+    const next = apply ? this.strokeShape() : null;
+    const drew = this.stroke.points.length > 3;
+    this.stroke = null;
+    this.stage.setStroke(null);
+    this.stage.setGhost(null, this.printer);
+    if (!next) { if (apply && drew) this.flash('That stroke was too short to change the form.'); return; }
+    if (shapesEqual(next, this.shape)) return;
+    this.history.record(this.shape);
+    this.setShape(next);
+    this.stage.reframe();
+  }
+
+  /** Draw mode, once per tracking frame: the first hand to make the pen pose owns the stroke
+   *  until it ends. Short dropouts of the pose are bridged (gestures/pen.ts). */
+  private updatePen(toAxis: (p: { x: number; y: number }) => Vec2 | null): void {
+    const pose = this.tuning.penPoint >= 0.5 ? 'point' : 'pinch';
+    const read = (side: Side) => {
+      const r = this.handControl.readings[side];
+      if (!r) return null;
+      return { on: r.gesture === pose, point: toAxis(pose === 'point' ? r.features.indexTip : r.features.pinchPoint) };
+    };
+    const owner = this.stroke && this.stroke.owner !== 'mouse' ? this.stroke.owner : null;
+    const side = owner ?? SIDES.find(s => read(s)?.on) ?? SIDES.find(s => read(s)) ?? null;
+    const hand = side ? read(side) : null;
+    this.penPos = hand?.point ?? null;
+    if (this.stroke?.owner === 'mouse') return;
+    const on = !!hand?.on && !!hand.point;
+    const ev = this.pen.update(on, this.tracker.sampleMs);
+    if (ev.started && side && hand?.point) this.stroke = { owner: side, points: [{ ...hand.point }], previewMs: 0 };
+    else if (ev.ended) this.finishStroke(true);
+    else if (ev.down && on) this.addStrokePoint(hand!.point!); // only while the pose is really held
   }
 
   /** Once per tracking frame: classify each hand, turn it into touch contacts on the axis
@@ -525,6 +616,8 @@ export class App {
       for (const side of SIDES) this.palmMotion[side].reset();
       this.contacts = [];
       this.swipeVx = 0;
+      this.penPos = null;
+      if (this.stroke && this.stroke.owner !== 'mouse') { this.finishStroke(true); this.pen.reset(); }
       return;
     }
     const fresh = this.handControl.update(this.tracker.hands, this.tracker.seq, v.videoWidth / v.videoHeight, this.tracker.sampleMs);
@@ -554,6 +647,7 @@ export class App {
     }
     this.contacts = contacts;
     this.swipeVx = vx;
+    if (this.drawMode) this.updatePen(toAxis);
   }
 
   /** True when a contact is at least SWIPE_CLEAR_MM away from the form. */
@@ -580,7 +674,7 @@ export class App {
    *  A touch session is one undo step. */
   private updateTouch(dt: number, now: number, rate: number): TouchFrame {
     const contacts: Contact[] =
-      this.wallEditing ? [] // the wall slider owns the undo step while it is dragged
+      this.wallEditing || this.drawMode ? [] // the wall slider owns its undo step; draw mode sketches instead
       : this.drag ? [{ id: 'mouse', group: 'mouse', kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y, radiusMm: 1, trusted: true }]
       : this.contacts;
     const before = this.shape;
@@ -625,16 +719,27 @@ export class App {
     const rate = shapingRate(this.spin.velocity, this.tuning.fullShapingRpm);
     const frame = this.updateTouch(dt, now, rate);
     // the camera stays fixed while shaping, so the hand-to-clay mapping is stable
-    this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0;
-    this.stage.setFingertips(this.contacts.filter(c => c.kind !== 'palm').slice(0, MAX_TIP_DOTS).map(c => ({ x: c.x, y: c.y, active: frame.acting.has(c.id) })));
+    this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0 || !!this.stroke;
+    this.stage.setFingertips(this.drawMode ? [] : this.contacts.filter(c => c.kind !== 'palm').slice(0, MAX_TIP_DOTS).map(c => ({ x: c.x, y: c.y, active: frame.acting.has(c.id) })));
     this.stage.setTouchRings(touchRings(frame, this.shape));
-    this.stage.setCursor(this.drag?.point ?? this.hover, 0xffffff, !!this.drag); // mouse only
+    if (this.drawMode) {
+      // the pen: the mouse while it is in use, else the hand's pinch or fingertip
+      this.stage.setCursor(this.drag?.point ?? this.penPos ?? this.hover, DRAW_COLOR, !!this.stroke);
+      if (this.stroke && now - this.stroke.previewMs >= GHOST_EVERY_MS) {
+        this.stroke.previewMs = now;
+        this.stage.setStroke(this.stroke.points);
+        this.stage.setGhost(this.strokeShape(), this.printer);
+      }
+    } else {
+      this.stage.setCursor(this.drag?.point ?? this.hover, 0xffffff, !!this.drag); // mouse only
+    }
     this.onboarding.update(
       live && this.tracker.state === 'ready', this.tracker.hands.length > 0, this.shape.mode === 'hollow',
       { swiping: Math.abs(this.swipeVx) >= SWIPE_MIN, pushedIn: frame.pushedIn, pushedOut: frame.pushedOut, heightDelta: frame.heightDelta, paused: this.spin.paused }, dt, now,
     );
 
     this.hint.textContent = now < this.notice.until ? this.notice.text
+      : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw one side of the form. D or Esc when done.`
       : rate === 0 && (this.drag || this.contacts.length) ? 'The wheel is stopped. Space or two fists to start it.' : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);
     this.backdrop.update(innerWidth, innerHeight);

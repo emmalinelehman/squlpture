@@ -35,6 +35,9 @@ export class Stage {
   private readonly spin = new THREE.Group(); // turns with the turntable
   private readonly form = new THREE.Group(); // mm -> scene units
   private formMesh: THREE.Mesh | null = null;
+  /** draw mode: a translucent preview of the form the stroke would make */
+  private ghostMesh: THREE.Mesh | null = null;
+  private readonly ghostMat = new THREE.MeshStandardMaterial({ color: 0xb49cff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 0.5 });
   private look: Look = DEFAULT_LOOK;
   private simple = false;
   private material = makeMaterial(DEFAULT_LOOK.material, DEFAULT_LOOK.tint);
@@ -189,6 +192,25 @@ export class Stage {
     }
     const maxR = Math.max(...shape.radii);
     this.fitTo(shape.heightMm, maxR);
+  }
+
+  /** Draw mode preview: the form a stroke would make, translucent over the real one and
+   *  spinning with it. null hides it. */
+  setGhost(shape: Shape | null, printer: PrinterProfile): void {
+    if (!shape) {
+      if (this.ghostMesh) this.ghostMesh.visible = false;
+      return;
+    }
+    const geo = buildDisplayGeometry(shapeOutline(shape, printer.minOpeningMm), 64, null);
+    if (this.ghostMesh) {
+      this.ghostMesh.geometry.dispose();
+      this.ghostMesh.geometry = geo;
+      this.ghostMesh.visible = true;
+    } else {
+      this.ghostMesh = new THREE.Mesh(geo, this.ghostMat);
+      this.ghostMesh.renderOrder = 7;
+      this.form.add(this.ghostMesh);
+    }
   }
 
   /** Material preset and tint (SPEC.md 5). */
