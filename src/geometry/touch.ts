@@ -64,6 +64,8 @@ export type TouchFrame = {
   modes: Map<string, ContactMode>;
   /** contacts that acted this frame, for the glow rings: height (mm) and strength 0..1 */
   touches: { y: number; strength: number }[];
+  /** ids of the contacts that acted this frame */
+  acting: Set<string>;
   pushedIn: boolean;
   pushedOut: boolean;
   /** height change this frame, mm */
@@ -148,7 +150,7 @@ export function touchShape(
   }
   for (const [id, m] of memory) if (nowMs - m.seenMs > FORGET_MS) memory.delete(id);
 
-  const result: TouchFrame = { shape, modes, touches: [], pushedIn: false, pushedOut: false, heightDelta: 0, changed: false };
+  const result: TouchFrame = { shape, modes, touches: [], acting: new Set(), pushedIn: false, pushedOut: false, heightDelta: 0, changed: false };
   const amount = easeAmount(params.strength, dt, spinRate);
   if (amount <= 0 || contacts.length === 0) return result;
 
@@ -158,9 +160,9 @@ export function touchShape(
   let heightTarget: number | null = null;
   for (const c of contacts) {
     const mode = modes.get(c.id)!, d = Math.abs(c.x), reach = ctx.reach(c);
-    if (mode === 'grabRim') { heightTarget = c.y; result.touches.push({ y: H, strength: 1 }); continue; }
+    if (mode === 'grabRim') { heightTarget = c.y; result.touches.push({ y: H, strength: 1 }); result.acting.add(c.id); continue; }
     if (mode === 'top') {
-      if (c.y < H) { heightTarget = Math.min(heightTarget ?? Infinity, c.y); result.touches.push({ y: H, strength: 1 }); }
+      if (c.y < H) { heightTarget = Math.min(heightTarget ?? Infinity, c.y); result.touches.push({ y: H, strength: 1 }); result.acting.add(c.id); }
       continue;
     }
     if (mode !== 'outside' && mode !== 'inside' && mode !== 'grab') continue;
@@ -203,6 +205,7 @@ export function touchShape(
     if (p.disp > 0 && !p.grab) result.pushedOut = true;
     if (p.grab) { if (p.disp < 0) result.pushedIn = true; else result.pushedOut = true; }
     result.touches.push({ y: Math.min(H, Math.max(0, p.c.y)), strength: Math.min(1, 0.35 + Math.abs(p.disp) / 6) });
+    result.acting.add(p.c.id);
   }
 
   let radii = shape.radii;
