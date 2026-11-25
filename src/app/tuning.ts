@@ -5,7 +5,7 @@
 export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
   | 'spinRpm' | 'fullShapingRpm' | 'swipeGain'
-  | 'strength' | 'contactMm' | 'falloffMm' | 'volume' | 'autoSmooth' | 'grabReachMm'
+  | 'strength' | 'contactMm' | 'falloffMm' | 'volume' | 'lift' | 'autoSmooth' | 'grabReachMm'
   | 'drawSmoothMm' | 'drawBlendMm' | 'penPoint';
 
 export type TuningDef = {
@@ -47,6 +47,8 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'How far up and down a touch spreads (gaussian sigma). Several fingers together spread wider.' },
   { key: 'volume', group: 'Shaping', label: 'Keep volume', min: 0, max: 1, step: 0.05, def: 0.6,
     help: 'Squeezing in makes it taller and pressing down makes it wider, like clay. 0 = off.' },
+  { key: 'lift', group: 'Shaping', label: 'Drag clay', min: 0, max: 1.5, step: 0.05, def: 0.7,
+    help: 'How much the clay follows a finger sliding along the wall: up pulls it taller, down packs it squatter. 0 = off.' },
   { key: 'autoSmooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
     help: 'Smoothing on touched rows, so tracking noise never makes the form jagged.' },
   { key: 'grabReachMm', group: 'Shaping', label: 'Pinch reach', min: 0, max: 40, step: 1, def: 15, unit: 'mm',

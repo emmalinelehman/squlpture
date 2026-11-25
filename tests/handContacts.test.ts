@@ -14,18 +14,18 @@ function contactsFor(shape: HandShape) {
 }
 
 describe('a hand as touch contacts (prompts/02 Step 3)', () => {
-  it('every fingertip of a pointing or fisted hand is a contact', () => {
-    for (const shape of ['point', 'fist'] as const) {
-      const c = contactsFor(shape);
-      expect(c.map(x => x.id)).toEqual(TIPS.map(t => `right-${t}`));
-      expect(c.every(x => x.kind === 'tip' && x.group === 'right')).toBe(true);
-    }
+  it('every fingertip of a pointing hand is a contact', () => {
+    const c = contactsFor('point');
+    expect(c.map(x => x.id)).toEqual(TIPS.map(t => `right-${t}`));
+    expect(c.every(x => x.kind === 'tip' && x.group === 'right')).toBe(true);
   });
 
-  it('an open hand adds its palm', () => {
-    const c = contactsFor('open');
-    expect(c.filter(x => x.kind === 'tip')).toHaveLength(5);
-    expect(c.find(x => x.kind === 'palm')?.id).toBe('right-palm');
+  it('an open hand or a fist adds its palm, which can press the top down', () => {
+    for (const shape of ['open', 'fist'] as const) {
+      const c = contactsFor(shape);
+      expect(c.filter(x => x.kind === 'tip')).toHaveLength(5);
+      expect(c.find(x => x.kind === 'palm')?.id).toBe('right-palm');
+    }
   });
 
   it('a pinch is one grabbing contact between thumb and index, plus any stretched fingers', () => {

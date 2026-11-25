@@ -10,7 +10,10 @@
 //   idle     first seen overlapping the form (a hand passing in front): ignored until it leaves
 //   grab     a pinch on the wall: the wall follows it, in or out
 //   grabRim  a pinch at the rim: the height follows it
-//   top      an open palm that came down onto the rim: lowers the height
+//   top      a palm, fist or fingertip that came down onto the top: presses the height down
+//
+// Clay also follows a touch that slides along the wall: sliding up pulls the form taller,
+// sliding down packs it shorter and wider there (`lift`).
 
 import { easeAmount, falloff, sampleRows } from './sculpt';
 import { clampShape, radiusAt, rowAt, type Shape, type ShapeLimits } from './shape';
@@ -48,6 +51,8 @@ export type TouchParams = {
   autoSmooth: number;
   /** a pinch grabs the wall when it starts this close to it, mm */
   grabReachMm: number;
+  /** 0..1.5: how much the clay follows a touch sliding up or down the wall. Default 0 (off). */
+  lift?: number;
 };
 
 /** A pinch this close below the rim, or above it, grabs the height, mm. */
@@ -55,7 +60,12 @@ export const RIM_ZONE_MM = 6;
 /** A contact unseen this long starts fresh, ms. Bridges short tracking dropouts. */
 export const FORGET_MS = 250;
 
-type Memory = { mode: ContactMode; seenMs: number };
+/** A contact this close to the wall (mm) is touching it and can drag the clay up or down. */
+const TOUCH_GAP_MM = 1.5;
+/** Vertical moves smaller than this per frame are tracking noise, mm. */
+const DRAG_MIN_MM = 0.2;
+
+type Memory = { mode: ContactMode; seenMs: number; y: number };
 export type TouchMemory = Map<string, Memory>;
 
 export type TouchFrame = {
@@ -78,11 +88,13 @@ type Ctx = { shape: Shape; H: number; hollow: boolean; reach: (c: Contact) => nu
 
 const R = (ctx: Ctx, y: number) => radiusAt(ctx.shape, Math.min(ctx.H, Math.max(0, y)));
 const innerR = (ctx: Ctx, y: number) => (ctx.hollow ? R(ctx, y) - ctx.shape.wallMm : -Infinity);
+/** Over the top of the form: the opening of a vessel, or the whole top of a solid. */
+const overTop = (ctx: Ctx, d: number) => d < (ctx.hollow ? innerR(ctx, ctx.H) : ctx.shape.radii[ctx.shape.radii.length - 1]);
 
 /** Where a contact is relative to the form, ignoring history. */
 function byPosition(c: Contact, ctx: Ctx, trusted: boolean): ContactMode {
   const d = Math.abs(c.x), reach = ctx.reach(c);
-  if (c.y > ctx.H + (trusted ? 0 : reach * 0.5)) return d < innerR(ctx, ctx.H) ? 'above' : 'outside';
+  if (c.y > ctx.H + (trusted ? 0 : reach * 0.5)) return overTop(ctx, d) ? 'above' : 'outside';
   if (c.y < 0) return 'outside';
   if (trusted && ctx.hollow && d < innerR(ctx, c.y) && c.y > ctx.shape.floorMm) return 'inside';
   // at or outside the wall: may push. A contact that first shows up well inside the outline is
@@ -112,13 +124,19 @@ function classify(c: Contact, prev: ContactMode | null, ctx: Ctx): ContactMode {
   // fingertip
   switch (prev) {
     case 'outside':
-      return c.y > H + reach && d < innerR(ctx, H) ? 'above' : 'outside';
+      return c.y > H + reach && overTop(ctx, d) ? 'above' : 'outside';
     case 'inside':
       return c.y > H + reach ? 'above' : 'inside';
     case 'above':
       if (c.y > H) return d >= topR + reach ? 'outside' : 'above';
       if (ctx.hollow && d < innerR(ctx, c.y)) return 'inside';
-      return d >= R(ctx, c.y) ? 'outside' : 'idle';
+      if (d >= R(ctx, c.y)) return 'outside';
+      // came down onto the top of a solid form: presses it down. On a vessel that spot is the
+      // thin rim, where a finger is usually on its way in, so it waits.
+      return ctx.hollow ? 'idle' : 'top';
+    case 'top':
+      if (c.y > H + reach) return 'above';
+      return d <= topR + reach ? 'top' : 'outside';
     default: // new, or idle: wait until it is somewhere that makes sense
       return byPosition(c, ctx, !!c.trusted);
   }
@@ -141,12 +159,14 @@ export function touchShape(
 
   // 1. modes, from history
   const modes = new Map<string, ContactMode>();
+  const prevY = new Map<string, number>();
   for (const c of contacts) {
     const m = memory.get(c.id);
-    const prev = m && nowMs - m.seenMs <= FORGET_MS ? m.mode : null;
-    const mode = classify(c, prev, ctx);
+    const fresh = !!m && nowMs - m.seenMs <= FORGET_MS;
+    const mode = classify(c, fresh ? m!.mode : null, ctx);
+    if (fresh && m!.mode === mode) prevY.set(c.id, m!.y);
     modes.set(c.id, mode);
-    memory.set(c.id, { mode, seenMs: nowMs });
+    memory.set(c.id, { mode, seenMs: nowMs, y: c.y });
   }
   for (const [id, m] of memory) if (nowMs - m.seenMs > FORGET_MS) memory.delete(id);
 
@@ -157,6 +177,9 @@ export function touchShape(
   // 2. what each wall contact wants: a displacement at its row (mm, - in, + out)
   type Push = { c: Contact; row: number; disp: number; grab: boolean };
   const pushes: Push[] = [];
+  /** touching contacts that slid along the wall this frame: where, and how far up (+) or down */
+  const drags: { y: number; dy: number }[] = [];
+  const lift = params.lift ?? 0;
   let heightTarget: number | null = null;
   for (const c of contacts) {
     const mode = modes.get(c.id)!, d = Math.abs(c.x), reach = ctx.reach(c);
@@ -174,6 +197,16 @@ export function touchShape(
     if (mode === 'outside') disp = Math.min(0, d - reach - current);
     else if (mode === 'inside') disp = y >= shape.floorMm ? Math.max(0, d + reach + shape.wallMm - current) : 0;
     else disp = d - current; // grab: the wall follows the pinch
+    // a contact on the wall that slides up or down takes the clay with it
+    if (lift > 0 && prevY.has(c.id) && (mode !== 'inside' || y >= shape.floorMm)) {
+      const gap = mode === 'outside' ? d - reach - current : mode === 'inside' ? current - (d + reach + shape.wallMm) : 0;
+      const dy = c.y - prevY.get(c.id)!;
+      if (gap <= TOUCH_GAP_MM && Math.abs(dy) >= DRAG_MIN_MM) {
+        drags.push({ y, dy });
+        result.acting.add(c.id);
+        if (Math.abs(disp) < 1e-3) result.touches.push({ y, strength: 0.5 });
+      }
+    }
     if (Math.abs(disp) < 1e-3) continue;
     pushes.push({ c, row, disp, grab: mode === 'grab' });
   }
@@ -223,7 +256,20 @@ export function touchShape(
     }
   }
 
-  // 5. explicit height: a pinch at the rim, or a palm pressing down on top
+  // 5. drag: the strongest slide up plus the strongest slide down (hands never add up).
+  // The clay above the touch moves with it; the band around the touch stretches or packs.
+  if (drags.length) {
+    let up = { y: 0, dy: 0 }, down = { y: 0, dy: 0 };
+    for (const g of drags) { if (g.dy > up.dy) up = g; if (g.dy < down.dy) down = g; }
+    const pivot = Math.abs(up.dy) >= Math.abs(down.dy) ? up : down;
+    const w = Math.max(10, params.falloffMm * 2);
+    const delta = Math.max(-w / 2, Math.min(w / 2, (up.dy + down.dy) * lift * Math.min(1, spinRate)));
+    const st = stretchRows(radii, heightMm, (pivot.y / H) * heightMm, delta, w, params.volume, limits);
+    radii = st.radii;
+    heightMm = st.heightMm;
+  }
+
+  // 6. explicit height: a pinch at the rim, or something pressing down on top
   if (heightTarget !== null) {
     const t = Math.min(limits.maxH, Math.max(limits.minH, heightTarget));
     const next = heightMm + (t - heightMm) * amount;
@@ -241,6 +287,29 @@ export function touchShape(
   result.heightDelta = next.heightMm - H;
   result.changed = true;
   return result;
+}
+
+/** Move the clay above height `yc` up (or down) by `delta` mm. Rows well below stay put, rows
+ *  well above ride along, and the band of half-width `w` around yc stretches or packs. With
+ *  `volume`, a stretched band gets thinner and a packed band bulges, keeping its volume. */
+function stretchRows(
+  radii: number[], H: number, yc: number, delta: number, w: number, volume: number, limits: ShapeLimits,
+): { radii: number[]; heightMm: number } {
+  const H2 = Math.min(limits.maxH, Math.max(limits.minH, H + delta));
+  const D = H2 - H;
+  if (Math.abs(D) < 1e-6) return { radii, heightMm: H };
+  const n = radii.length;
+  const half = Math.min(w, H2 / 2);
+  const a = Math.min(H2 - 2 * half, Math.max(0, yc - half)); // the band stays inside the form
+  const out = radii.map((_, i) => {
+    const y2 = (i / (n - 1)) * H2;
+    const t = Math.min(1, Math.max(0, (y2 - a) / (2 * half)));
+    const s = t * t * (3 - 2 * t), ds = (6 * t * (1 - t)) / (2 * half);
+    const src = Math.min(H, Math.max(0, y2 - D * s));
+    const g = Math.max(0.2, 1 - D * ds); // old height per new height here
+    return sampleRows(radii, (src / H) * (n - 1)) * Math.pow(g, volume / 2);
+  });
+  return { radii: out, heightMm: H2 };
 }
 
 function sumSq(radii: number[]): number {

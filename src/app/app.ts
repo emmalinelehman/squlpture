@@ -611,7 +611,7 @@ export class App {
     const t = this.tuning;
     const frame = touchShape(before, contacts, this.touchMemory, {
       dt, nowMs: now, spinRate: rate, limits: shapeLimits(before, this.printer),
-      params: { strength: t.strength, contactMm: t.contactMm, falloffMm: t.falloffMm, volume: t.volume, autoSmooth: t.autoSmooth, grabReachMm: t.grabReachMm },
+      params: { strength: t.strength, contactMm: t.contactMm, falloffMm: t.falloffMm, volume: t.volume, autoSmooth: t.autoSmooth, grabReachMm: t.grabReachMm, lift: t.lift },
     });
     if (frame.changed) {
       if (!this.touchOpen) { this.history.begin(before); this.touchOpen = true; }

@@ -1,6 +1,6 @@
 // A tracked hand as touch contacts (prompts/02 Step 3). Pure.
 // Every fingertip is a contact. A pinch replaces the thumb and index tips with one grabbing
-// contact between them. An open hand adds its palm, which can press down on the top.
+// contact between them. An open hand or a fist adds its palm, which can press down on the top.
 
 import type { Contact } from '../geometry';
 import type { Side } from '../tracking/handedness';
@@ -26,6 +26,6 @@ export function handContacts(side: Side, landmarks: Point3[], pose: Pose, featur
   } else {
     for (const t of TIPS) add(String(t), 'tip', landmarks[t]);
   }
-  if (pose === 'open') add('palm', 'palm', features.palm);
+  if (pose === 'open' || pose === 'fist') add('palm', 'palm', features.palm);
   return out;
 }

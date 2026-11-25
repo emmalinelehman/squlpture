@@ -196,3 +196,70 @@ describe('touch shaping (prompts/02 Step 3)', () => {
     expect(wallAt(r.shape, mid)).toBeGreaterThan(R0 + 3);
   });
 });
+
+describe('pressing down and dragging the clay', () => {
+  const lump: Shape = presetShape('lump', { wallMm: 2, floorMm: 2.5, mode: 'solid' });
+  const lim = shapeLimits(lump, printer);
+  const runLump = (frames: Frame[], params: Partial<TouchParams> = {}) => {
+    let s = lump, t = 0, last;
+    const memory: TouchMemory = new Map();
+    for (const contacts of frames) {
+      last = touchShape(s, contacts, memory, { dt: DT, nowMs: t, spinRate: 1, params: { ...P, ...params }, limits: lim });
+      s = last.shape;
+      t += DT * 1000;
+    }
+    return { shape: s, last: last! };
+  };
+
+  it('fingertips coming down onto the top of a solid form press it squatter, not narrower', () => {
+    const H = lump.heightMm, top = lump.radii[lump.radii.length - 1];
+    const r = runLump([[tip('right-8', 5, H + 30)], [tip('right-8', 5, H + 3)], ...repeat([tip('right-8', 5, H - 20)], 60)], { volume: 0.6 });
+    expect(r.last.modes.get('right-8')).toBe('top');
+    expect(r.shape.heightMm).toBeLessThan(H - 15);
+    expect(r.shape.radii[r.shape.radii.length - 1]).toBeGreaterThan(top); // wider, like clay
+    expect(Math.max(...r.shape.radii)).toBeGreaterThan(Math.max(...lump.radii));
+  });
+
+  it('a finger sliding up the wall pulls the form taller; the base stays where it was', () => {
+    const y0 = lump.heightMm * 0.4, x = radiusAt(lump, y0) - 2;
+    const slide: Frame[] = [[tip('right-8', x + 40, y0)], ...repeat([tip('right-8', x, y0)], 20)];
+    for (let k = 1; k <= 20; k++) slide.push([tip('right-8', x, y0 + k)]); // 20 mm up
+    const still = runLump([...slide.slice(0, 21), ...repeat([tip('right-8', x, y0)], 20)], { lift: 1 }).shape;
+    const off = runLump(slide, { lift: 0 }).shape;
+    const on = runLump(slide, { lift: 1 }).shape;
+    expect(off.heightMm).toBe(lump.heightMm);
+    expect(on.heightMm).toBeGreaterThan(still.heightMm + 15);
+    expect(on.heightMm).toBeLessThan(still.heightMm + 21);
+    expect(on.radii[0]).toBeCloseTo(still.radii[0], 6);
+  });
+
+  it('sliding down packs it shorter and, keeping volume, wider than the same touch without drag', () => {
+    const y0 = lump.heightMm * 0.7, x = radiusAt(lump, y0) - 1;
+    const down: Frame[] = [[tip('right-8', x + 40, y0)], ...repeat([tip('right-8', x, y0)], 20)];
+    for (let k = 1; k <= 15; k++) down.push([tip('right-8', x, y0 - k)]);
+    const plain = runLump(down, { lift: 0, volume: 1 }).shape;
+    const dragged = runLump(down, { lift: 1, volume: 1 }).shape;
+    expect(dragged.heightMm).toBeLessThan(plain.heightMm - 3); // the pressing finger also squeezes clay upward
+    expect(Math.max(...dragged.radii)).toBeGreaterThan(Math.max(...plain.radii));
+  });
+
+  it('two hands sliding up together lift once, not twice', () => {
+    const y0 = lump.heightMm * 0.4, x = radiusAt(lump, y0) - 2;
+    const frames = (ids: string[]): Frame[] => {
+      const at = (dx: number, y: number) => ids.map((id, k) => tip(id, (k ? -1 : 1) * (x + dx), y));
+      const f: Frame[] = [at(40, y0), ...repeat(at(0, y0), 20)];
+      for (let k = 1; k <= 10; k++) f.push(at(0, y0 + k));
+      return f;
+    };
+    const one = runLump(frames(['right-8']), { lift: 1 }).shape;
+    const two = runLump(frames(['right-8', 'left-8']), { lift: 1 }).shape;
+    expect(two.heightMm).toBeCloseTo(one.heightMm, 6);
+  });
+
+  it('a finger moving near the form without touching it drags nothing', () => {
+    const y0 = lump.heightMm * 0.4, x = radiusAt(lump, y0) + P.contactMm + 6;
+    const f: Frame[] = [[tip('right-8', x + 40, y0)]];
+    for (let k = 0; k <= 20; k++) f.push([tip('right-8', x, y0 + k)]);
+    expect(runLump(f, { lift: 1 }).shape).toBe(lump);
+  });
+});
