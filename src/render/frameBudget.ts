@@ -82,3 +82,21 @@ export class GraphicsGovernor {
     return true;
   }
 }
+
+/** While hands are tracked, frames are drawn at most this often. The hand model shares the
+ *  GPU: with the scene at 60 fps it took 85 ms per detection (9 Hz), at 30 fps 53 ms (14 Hz)
+ *  (perf reports, Intel Iris Plus Mac, 2026-11-25). Tracking rate is what sculpting feels. */
+export const HANDS_FPS = 30;
+/** keep the hands cap this long after the last hand, so a hand dropping out doesn't flip it */
+export const HANDS_CAP_HOLD_MS = 2000;
+
+/** The frame rate cap now: `maxFps` (0 = none), lowered to HANDS_FPS while hands are tracked. */
+export function frameCap(maxFps: number, handsRecent: boolean): number {
+  return maxFps && handsRecent ? Math.min(maxFps, HANDS_FPS) : maxFps;
+}
+
+/** The governor judges frames against its level's rate. Under a lower cap, scale the interval
+ *  so a frame on time at the cap counts as on time (and a late one as late). */
+export function governorInterval(intervalMs: number, capFps: number, levelFps: number): number {
+  return capFps > 0 && capFps < levelFps ? (intervalMs * capFps) / levelFps : intervalMs;
+}

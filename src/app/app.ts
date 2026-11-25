@@ -26,7 +26,7 @@ import { ExportPanel } from '../ui/exportPanel';
 import { LookPanel } from '../ui/lookPanel';
 import { SettingsPanel } from '../ui/settingsPanel';
 import { validLook, type Look } from '../render/materials';
-import { FrameBudget, GFX_LEVELS, GraphicsGovernor } from '../render/frameBudget';
+import { FrameBudget, GFX_LEVELS, GraphicsGovernor, HANDS_CAP_HOLD_MS, frameCap, governorInterval } from '../render/frameBudget';
 import { History } from './history';
 import { idleRpm, resolveReducedMotion, rpmAfterMotionChange } from './motion';
 import { Recorder, formatElapsed } from './recorder';
@@ -127,6 +127,10 @@ export class App {
   private governor = newGovernor(this.safeGraphics);
   /** frames drawn per second at most; 0 = as many as the screen shows */
   private maxFps = 0;
+  /** the cap in force this frame: maxFps, or lower while hands are tracked (frameCap) */
+  private fpsCapNow = 0;
+  /** when the tracker last had a hand, with the camera on */
+  private handsSeenMs = -Infinity;
   readonly camera = new Camera();
   readonly tracker = new HandTracker();
   private readonly handsIndicator = new HandsIndicator();
@@ -173,7 +177,7 @@ export class App {
     this.perf = new PerfRecorder(stage.renderer, this.tracker, () => {
       const v = this.camera.video, level = GFX_LEVELS[this.governor.level];
       return {
-        fpsCap: this.maxFps,
+        fpsCap: this.fpsCapNow,
         governor: `level ${this.governor.level} of ${GFX_LEVELS.length - 1} (${level.ratio}x, ${level.fps} fps)${this.cameraLimits ? '' : ', not in use'}`,
         safeGraphics: this.safeGraphics,
         fullGraphics: this.fullGraphics,
@@ -895,11 +899,13 @@ export class App {
     let first = true;
     this.stage.renderer.setAnimationLoop(now => {
       // a frame rate cap: skip screen refreshes until a frame is due
-      if (this.maxFps && !first && now - last < 1000 / this.maxFps - 4) return;
+      const cap = frameCap(this.maxFps, now - this.handsSeenMs < HANDS_CAP_HOLD_MS);
+      this.fpsCapNow = cap;
+      if (cap && !first && now - last < 1000 / cap - 4) return;
       this.perf.beginFrame(now);
       const dt = Math.min((now - last) / 1000, 0.05);
       const interval = now - last;
-      if (!first) { this.watchFrameTime(interval); this.frameMs += (interval - this.frameMs) * 0.1; }
+      if (!first) { this.watchFrameTime(governorInterval(interval, cap, GFX_LEVELS[this.governor.level].fps)); this.frameMs += (interval - this.frameMs) * 0.1; }
       last = now;
       const t0 = performance.now();
       this.update(dt, now);
@@ -916,6 +922,7 @@ export class App {
   private update(dt: number, now: number): void {
     this.tracker.tick(now);
     const live = this.camera.state === 'live';
+    if (live && this.tracker.hands.length) this.handsSeenMs = now;
     this.handsIndicator.update(this.camera.state, this.tracker, live && this.light.update(this.camera.video, now));
 
     this.updateGestures();
