@@ -344,6 +344,9 @@ export class HandTracker {
     this.lastDetectMs = msg.detectMs;
     this.accept(msg.hands, msg.ts);
     this.onSample?.(msg.detectMs, flight.copyMs, this.hands.length, performance.now() - msg.ts);
+    // a detection takes longer than a camera frame: send the newest frame now rather than wait
+    // up to a frame for the next one (lifts the rate, same work per detection)
+    this.send(this.video, performance.now());
   }
 
   /** Turn one frame's raw detections into the user's smoothed left and right hands.
