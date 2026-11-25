@@ -54,6 +54,8 @@ export class HandTracker {
   seq = 0;
   /** time of the latest tracking frame, ms (performance.now clock) */
   sampleMs = 0;
+  /** called after each detection (the perf report): model ms, camera frame copy ms, hands found */
+  onSample: ((detectMs: number, copyMs: number, hands: number) => void) | null = null;
 
   private lm: HandLandmarker | null = null;
   private loading: Promise<void> | null = null;
@@ -206,8 +208,11 @@ export class HandTracker {
     this.lastRun = nowMs;
     this.lastVideoTime = v.currentTime;
     const t0 = performance.now();
-    const res = this.lm.detectForVideo(this.frameFor(v), Math.round(nowMs));
-    this.lastDetectMs = performance.now() - t0;
+    const frame = this.frameFor(v);
+    const t1 = performance.now();
+    const res = this.lm.detectForVideo(frame, Math.round(nowMs));
+    const t2 = performance.now();
+    this.lastDetectMs = t2 - t0;
 
     // drop impossible output; if it persists, VIDEO-mode tracking has locked onto it, so reset
     const keep = res.landmarks.map(isPlausibleHand);
@@ -234,5 +239,6 @@ export class HandTracker {
       const pts = res.landmarks[idx[i]].map(p => ({ x: p.x, y: p.y, z: p.z }));
       return { side, score: dets[i].score, landmarks: this.smoothers[side].smooth(pts, t) };
     });
+    this.onSample?.(t2 - t1, t1 - t0, this.hands.length);
   }
 }

@@ -34,6 +34,7 @@ import { PROJECT_EXT, parseProject, serializeProject, type Project } from './pro
 import { tuningValue, validTuning, type Tuning } from './tuning';
 import { TuningPanel } from '../ui/tuningPanel';
 import { DebugOverlay } from '../ui/debugOverlay';
+import { PerfRecorder } from './perfRecorder';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const SIDES: Side[] = ['left', 'right'];
@@ -110,6 +111,10 @@ export class App {
   tuning: Tuning = validTuning(readJson(TUNING_KEY));
   private readonly tuningPanel: TuningPanel;
   private readonly debugOverlay = new DebugOverlay();
+  /** the perf report: P or ?perf records 10 s (prompts/05 Step 0) */
+  private readonly perf: PerfRecorder;
+  /** some contact shaped the clay this frame (for the perf report) */
+  private actingNow = false;
   /** frame time, ms, smoothed, for the debug overlay */
   private frameMs = 16;
   private readonly frameBudget = new FrameBudget();
@@ -165,6 +170,18 @@ export class App {
   private readonly recorder = new Recorder();
 
   constructor(private readonly stage: Stage) {
+    this.perf = new PerfRecorder(stage.renderer, this.tracker, () => {
+      const v = this.camera.video, level = GFX_LEVELS[this.governor.level];
+      return {
+        fpsCap: this.maxFps,
+        governor: `level ${this.governor.level} of ${GFX_LEVELS.length - 1} (${level.ratio}x, ${level.fps} fps)${this.cameraLimits ? '' : ', not in use'}`,
+        safeGraphics: this.safeGraphics,
+        fullGraphics: this.fullGraphics,
+        material: `${this.look.material}${this.safeGraphics || this.simpleMaterial || this.cameraLimits ? ' (simple)' : ''}`,
+        camera: this.camera.state,
+        video: v.videoWidth ? `${v.videoWidth}x${v.videoHeight}` : '–',
+      };
+    });
     // pick up where the last session left off (SPEC.md 7), else the starting lump
     const saved = readAutosave();
     if (saved) {
@@ -304,7 +321,9 @@ export class App {
   private scheduleAutosave(): void {
     clearTimeout(this.autosaveTimer);
     this.autosaveTimer = window.setTimeout(() => {
+      const t0 = performance.now();
       try { localStorage.setItem(AUTOSAVE_KEY, serializeProject(this.project)); } catch { /* storage full or blocked: skip */ }
+      this.perf.add('autosave', performance.now() - t0);
     }, 500);
   }
 
@@ -853,12 +872,14 @@ export class App {
       : this.drag ? [{ id: 'mouse', kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y }]
       : this.contacts;
     const t = this.tuning;
+    const t0 = performance.now();
     const frame = sculpt(this.clay, contacts, this.touchMemory, {
       dt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle,
       params: { strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth },
       // the undo snapshot: the clay as it was before this session's first change
       beforeChange: () => { if (!this.touchOpen) { this.history.begin(this.model(true)); this.touchOpen = true; } },
     });
+    this.perf.add('sculpt', performance.now() - t0);
     this.prevAngle = this.spin.angle;
     if (frame.changed) {
       this.lastTouchMs = now;
@@ -875,11 +896,19 @@ export class App {
     this.stage.renderer.setAnimationLoop(now => {
       // a frame rate cap: skip screen refreshes until a frame is due
       if (this.maxFps && !first && now - last < 1000 / this.maxFps - 4) return;
+      this.perf.beginFrame(now);
       const dt = Math.min((now - last) / 1000, 0.05);
-      if (!first) { this.watchFrameTime(now - last); this.frameMs += (now - last - this.frameMs) * 0.1; }
+      const interval = now - last;
+      if (!first) { this.watchFrameTime(interval); this.frameMs += (interval - this.frameMs) * 0.1; }
       last = now;
+      const t0 = performance.now();
       this.update(dt, now);
+      const t1 = performance.now();
+      this.perf.endUpdate(t1 - t0);
+      this.perf.beforeRender();
       this.stage.render(dt, first);
+      this.perf.afterRender();
+      if (!first) this.perf.endFrame(interval, performance.now() - t0, this.camera.state === 'live' ? this.tracker.hands.length : 0, this.actingNow);
       first = false;
     });
   }
@@ -895,6 +924,7 @@ export class App {
     this.spinOut.textContent = this.spin.paused && Math.abs(rpmOf(this.spin)) < 0.5 ? 'stopped' : `${Math.round(rpmOf(this.spin))} rpm`;
 
     const frame = this.updateTouch(dt, now);
+    this.actingNow = frame.acting.size > 0;
     const kindOf = new Map((this.drag ? [{ id: 'mouse', kind: this.drag.kind }] : this.contacts).map(c => [c.id, c.kind]));
     const actingKinds = new Set([...frame.acting].map(id => kindOf.get(id)));
     // the camera stays fixed while shaping, so the hand-to-clay mapping is stable
@@ -933,7 +963,9 @@ export class App {
     this.redoBtn.disabled = !this.history.canRedo;
     // rebuilding the touched blocks of the display mesh costs a few ms: do it about 30 times a second
     if (this.clayDirty && (this.clayDirty === 'all' || now - this.lastMeshMs >= MESH_EVERY_MS)) {
+      const t0 = performance.now();
       this.stage.setClay(this.clay, this.clayDirty === 'all' ? null : this.clayDirty, this.showOverhangs ? this.printer.overhangDeg : null);
+      this.perf.add('remesh', performance.now() - t0);
       this.clayDirty = null;
       this.lastMeshMs = now;
     }

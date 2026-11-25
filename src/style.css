@@ -216,3 +216,11 @@ body.reduce-motion * { transition: none !important; }
 .status .stroke-note .actions { display: flex; align-items: center; gap: 8px; }
 .status .stroke-note .how { color: var(--dim); }
 .status .stroke-note kbd { font-size: 11px; opacity: 0.6; margin-left: 4px; }
+
+/* Perf report (prompts/05 Step 0): P records 10 s. A small badge while recording, a panel after. */
+.perf-badge { position: fixed; left: 18px; top: 18px; z-index: 7; pointer-events: none; padding: 6px 10px; border-radius: 10px; background: var(--dock); color: var(--ink); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.perf-badge[hidden] { display: none; }
+.panel.perf { width: min(640px, calc(100% - 36px)); z-index: 7; }
+.perf-report { margin: 0; padding: 8px; overflow: auto; max-height: 60vh; border-radius: 8px; background: var(--chip); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; user-select: text; }
+.perf-report:focus-visible { outline: 2px solid var(--focus); }
+.perf-actions { display: flex; gap: 8px; }
