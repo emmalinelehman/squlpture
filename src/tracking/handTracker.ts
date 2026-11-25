@@ -32,6 +32,18 @@ export type TrackerState = 'idle' | 'loading' | 'ready' | 'error';
 export const LM = { WRIST: 0, THUMB_TIP: 4, INDEX_MCP: 5, INDEX_TIP: 8, MIDDLE_MCP: 9, MIDDLE_TIP: 12, RING_TIP: 16, PINKY_TIP: 20 } as const;
 
 const MIN_INTERVAL_MS = 1000 / 30;
+/** with no hand in view: palm detection alone, a few times a second (prompts/05 Step 1). It
+ *  still costs about 21 ms of GPU or CPU time each on an Intel Iris Plus Mac. */
+export const IDLE_HZ = 8;
+/** after the last hand is lost, stay at the full rate this long, so a hand that drops out for
+ *  a moment (a fast move, a hand turning) is found again at once */
+export const IDLE_AFTER_MS = 1000;
+
+/** Time between detections: the full rate while hands are tracked or were just lost, IDLE_HZ
+ *  once none has been seen for IDLE_AFTER_MS. Pure. */
+export function trackingIntervalMs(nowMs: number, lastHandMs: number): number {
+  return nowMs - lastHandMs < IDLE_AFTER_MS ? MIN_INTERVAL_MS : 1000 / IDLE_HZ;
+}
 /** a hand unseen this long starts fresh, so it doesn't glide in from where it left */
 const FORGET_MS = 300;
 /** don't detect until the camera has played this long: earlier frames can reach the model blank */
@@ -97,6 +109,8 @@ export class HandTracker {
   private startedAt: number | null = null;
   private badFrames = 0;
   private preferCpu = false;
+  /** when a hand was last tracked */
+  private lastHandMs = -Infinity;
   /** the worker frame in flight: when it was sent, and how long making its bitmap took */
   private inFlight: { ts: number; copyMs: number; gen: number } | null = null;
   /** bumped by start and stop, so a late worker result for an old session is dropped */
@@ -269,7 +283,7 @@ export class HandTracker {
     if (v.readyState < v.HAVE_CURRENT_DATA) return false;
     this.startedAt ??= v.currentTime;
     if (v.currentTime - this.startedAt < WARMUP_S) return false;
-    if (nowMs - this.lastRun < MIN_INTERVAL_MS || v.currentTime === this.lastVideoTime) return false;
+    if (nowMs - this.lastRun < trackingIntervalMs(nowMs, this.lastHandMs) || v.currentTime === this.lastVideoTime) return false;
     if (this.lastRun > 0) this.rateHz += (1000 / Math.max(1, nowMs - this.lastRun) - this.rateHz) * 0.1;
     this.lastRun = nowMs;
     this.lastVideoTime = v.currentTime;
@@ -354,6 +368,7 @@ export class HandTracker {
       wristX: raw[i].landmarks[0].x,
     }));
     const t = sampleMs / 1000;
+    if (idx.length) this.lastHandMs = sampleMs;
     this.seq++;
     this.sampleMs = sampleMs;
     this.hands = assignSides(dets).map((side, i) => {
