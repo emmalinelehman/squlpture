@@ -317,12 +317,14 @@ export class Stage {
 
   /** Frame the form with room to grow. Takes effect gradually, and not while framingLocked. */
   private fitTo(heightMm: number, maxRadiusMm: number): void {
-    const h = Math.max(heightMm, 110) * SCENE_SCALE;
-    const r = Math.max(maxRadiusMm, 45) * SCENE_SCALE;
+    // the form as it is, with a tenth more room to grow (it reframes when it outgrows that):
+    // a 70 mm lump fills about 45% of the screen height (it was 27%, framed for 110 mm)
+    const h = Math.max(heightMm * 1.1, 50) * SCENE_SCALE;
+    const r = Math.max(maxRadiusMm, 30) * SCENE_SCALE;
     const halfFov = THREE.MathUtils.degToRad(FOV / 2);
-    // at chest height, not in front of the face: the base sits clear of the dock (18% up),
-    // the frame height ends 60% up
-    const base = 0.18, top = 0.6;
+    // at chest height, not in front of the face: the base sits clear of the dock (15% up),
+    // the frame height ends 65% up
+    const base = 0.15, top = 0.65;
     const visible = Math.max(h / (top - base), (r * 3.6) / Math.max(this.camera.aspect, 0.4));
     this.fit = { targetY: visible * (0.5 - base), distance: visible / 2 / Math.tan(halfFov) };
   }
