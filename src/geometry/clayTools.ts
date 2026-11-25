@@ -229,11 +229,7 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
           const base = c.kind === 'palm' ? r * 1.2 : r * 1.6;
           const sx0 = px + p.n[0] * p.sd, sy0 = c.y + p.n[1] * p.sd, sz0 = pz + p.n[2] * p.sd;
           const thin = clayThickness(clay, sx0, sy0, sz0, p.n, THIN_WALL_MM) < THIN_WALL_MM;
-          const pressed = pressedMm(c, mem);
-          // moving a wall two cells thick far by resampling smears it away: past this a press
-          // on a thin wall counts as gone through, and leaves the wall bent
-          if (thin && pressed > THIN_PRESS_MM) continue;
-          const lateral = thin ? Math.max(base, 3 * (pressed + reach)) : base;
+          const lateral = thin ? Math.max(base, 3 * (pressedMm(c, mem) + reach)) : base;
           const lost = ed.push(px, c.y, pz, p.n, p.sd, move, lateral);
           // what the clay could not absorb comes back up as a bulge around the dent
           if (params.volume > 0 && lost > 0) {
@@ -248,7 +244,8 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
     if (ed.writes > before) {
       frame.acting.add(c.id);
       mem.touching = true;
-      ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
+      // moving clay (push, palm, pinch) resamples it, which blurs; a scoop only removes clay
+      if (c.kind !== 'scoop') ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
     }
   }
   const d = frame.dirty;
@@ -260,8 +257,6 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
 
 /** Clay this thin behind a pushed surface is a wall, which must bend rather than be poked, mm. */
 const THIN_WALL_MM = 8;
-/** The farthest one press bends a thin wall in, mm (see the push). */
-const THIN_PRESS_MM = 6;
 
 /** How much clay there is behind a surface point along n, mm, up to `max`. */
 function clayThickness(c: Clay, x: number, y: number, z: number, n: [number, number, number], max: number): number {
@@ -514,21 +509,24 @@ class Editor {
     }
   }
 
-  /** Undo the blur that repeated small moves leave: where the density ramps across the surface
-   *  over much more than a cell, steepen it a little, so the surface stays crisp and a thin
-   *  wall keeps its clay. Leaves a clean ramp (and the surface position) alone. */
+  /** Undo the blur that moving clay leaves: where the density ramps across the surface over
+   *  more than a cell, steepen it (up to 1.5x a frame), so the surface stays crisp and a thin
+   *  wall keeps its clay even when pushed far. Leaves a clean ramp (and the surface position)
+   *  alone. */
   sharpen(x: number, y: number, z: number, r: number): void {
     const sy = this.sy, sz = this.sz;
     const [i0, i1, j0, j1, k0, k1] = this.box(x, y, z, r);
     const src = this.snapshot(i0, i1, j0, j1, k0, k1, 1);
-    const G = 64; // slope, density per cell, below which the ramp counts as blurred
+    // a clean ramp rises ISO per cell; anything shallower is blur from moving the clay, which
+    // would smear a wall two cells thick away within a few frames of a deep press
+    const G = ISO;
     for (let k = k0; k <= k1; k++) for (let j = Math.max(2, j0); j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const o = i + sy * j + sz * k, v = src[o];
       if (v < 16 || v > 239) continue;
       const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
       const slope = Math.sqrt(gx * gx + gy * gy + gz * gz);
       if (slope >= G) continue;
-      const f = Math.min(1.15, G / Math.max(slope, 1));
+      const f = Math.min(1.5, G / Math.max(slope, 1));
       this.set(i, j, k, Math.round(ISO + (v - ISO) * f));
     }
   }
