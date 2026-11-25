@@ -131,14 +131,31 @@ export function clayFromOutline(outline: ProfilePoint[], clay: Clay = emptyClay(
     const y = sampleY(clay, j);
     for (let q = 0; q < nr; q++) table[q + nr * j] = signedDistance(q * step, y, closed);
   }
-  for (let k = 1; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+  for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
     const r = Math.hypot(sampleX(clay, i), sampleZ(clay, k)) / step;
     const q = Math.min(nr - 2, Math.floor(r)), t = r - q;
     const sd = table[q + nr * j] * (1 - t) + table[q + 1 + nr * j] * t;
-    // the layer under the bed is outside by definition: it only carries the ramp
-    data[i + nx * (j + ny * k)] = j === 0 ? Math.min(Math.floor(ISO), densityOf(sd, cell)) : densityOf(sd, cell);
+    data[i + nx * (j + ny * k)] = densityOf(sd, cell);
   }
+  fixBed(clay);
   return clay;
+}
+
+/** The layer of samples under the bed is never clay; its values only place the base. Set them
+ *  from the layer above so that the base is flat at y = 0 and no part of the surface dips
+ *  below the bed: under clay, 255 minus the densest of the nine samples above and around it
+ *  (every surface edge then crosses at or above y = 0); elsewhere 0. Columns i0..i1, k0..k1. */
+export function fixBed(c: Clay, i0 = 1, i1 = c.nx - 2, k0 = 1, k1 = c.nz - 2): void {
+  const { nx, ny, data: D } = c, sz = nx * ny;
+  const a0 = Math.max(1, i0), a1 = Math.min(c.nx - 2, i1), b0 = Math.max(1, k0), b1 = Math.min(c.nz - 2, k1);
+  for (let k = b0; k <= b1; k++) for (let i = a0; i <= a1; i++) {
+    let m = 0;
+    for (let dk = -1; dk <= 1; dk++) for (let di = -1; di <= 1; di++) {
+      const v = D[i + di + nx + sz * (k + dk)];
+      if (v > m) m = v;
+    }
+    D[i + sz * k] = m > ISO ? 255 - m : 0;
+  }
 }
 
 /** A round starting form: the revolved shape (a preset, or an old project file) as clay. */

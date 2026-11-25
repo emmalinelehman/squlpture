@@ -5,16 +5,19 @@
 // clay's own rotating frame: a finger held still against a spinning form sweeps a full ring
 // over one turn, and against a stopped form it shapes one spot.
 //
-//   push   an extended fingertip: the clay can't be where the finger is; what it displaces
-//          bulges up around the dent
-//   scoop  a curled finger: the clay inside it is removed
-//   grab   a pinch: the clay near it moves with it
+//   push   an extended fingertip: the clay in front of it moves away, like real clay. A thin
+//          wall bends in as a whole instead of being cut; what a solid lump can't absorb
+//          bulges up around the dent. Never cuts holes.
+//   scoop  a curled hand: the clay inside it is removed, but never so close to the other
+//          side that the wall would end up thinner than the minimum
+//   grab   a pinch: the clay near it follows it, a little at a time
 //   palm   an open hand: a big, soft push that also smooths
 //
-// A contact first seen inside the clay (a hand passing in front of the form) is ignored
-// until it has been outside.
+// Changes are gentle: one pass of the wheel moves the surface part of the way, and repeated
+// passes build it up. A contact first seen inside the clay, one that is far inside it, or one
+// moving fast (a hand passing in front of the form) does nothing.
 
-import { ISO, gridI, gridJ, gridK, insideClay, type Clay } from './clay';
+import { ISO, densityAt, fixBed, gridI, gridJ, gridK, type Clay } from './clay';
 
 export type ToolKind = 'push' | 'scoop' | 'grab' | 'palm';
 
@@ -32,7 +35,8 @@ export type ClayContact = {
 };
 
 export type ClayParams = {
-  /** per second: how fast the clay gives way to a touch */
+  /** per second: how fast the clay gives way to a touch. It also caps the speed: at most
+   *  4 x strength mm per second, for a push or a pinch. */
   strength: number;
   /** radius of a pushing fingertip, mm */
   fingerMm: number;
@@ -46,15 +50,38 @@ export type ClayParams = {
   volume: number;
   /** per second: smoothing where a finger pushes */
   smooth: number;
+  /** thinnest wall a scoop leaves, mm (default two cells, the least the grid holds well) */
+  wallMinMm?: number;
 };
 
 export type ContactState = 'idle' | 'free' | 'grab';
-type Memory = { state: ContactState; kind: ToolKind; seenMs: number; x: number; y: number };
+type Memory = {
+  state: ContactState; kind: ToolKind; seenMs: number; x: number; y: number;
+  /** a pinch: where the clay it holds has got to (it follows the pinch at a limited speed) */
+  ax: number; ay: number;
+  /** a push: the direction it pressed in when it first touched, on the axis plane (out from
+   *  the axis, up). A finger that has gone through a thin wall would find the clay behind it
+   *  and push the wall back the other way: it must not. */
+  dir: [number, number] | null;
+  /** it changed the clay in the previous frame */
+  touching: boolean;
+};
 export type ClayMemory = Map<string, Memory>;
 
 /** A contact unseen this long starts fresh, ms. Bridges short tracking dropouts. */
 export const CLAY_FORGET_MS = 250;
 const MAX_SUBSTEPS = 16;
+/** A contact whose center arrives deeper inside the clay than its own radius (but at least 6
+ *  and at most 10 mm) is not touching it: it is a hand in front of the form. It does nothing
+ *  until it has been outside again. A finger that is already pushing may go twice as deep
+ *  before it counts as gone through (the clay gives way slower than a hand can press). */
+export const maxInsideMm = (r: number) => Math.min(10, Math.max(6, r));
+/** A contact moving faster than this (mm/s) is passing by, not shaping: it skips the frame. */
+export const PASSING_MM_S = 200;
+/** How deep behind a pushed surface the clay moves as a whole (so a wall bends instead of
+ *  thinning), and over how much more the motion fades out, mm. */
+const PUSH_DEPTH_MM = 10;
+const PUSH_FADE_MM = 10;
 
 /** Inclusive box of samples that changed. */
 export type SampleBox = { i0: number; j0: number; k0: number; i1: number; j1: number; k1: number };
@@ -87,56 +114,156 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
   const { dt, nowMs, angle, params } = opts;
   const frame: SculptFrame = { changed: false, dirty: null, states: new Map(), acting: new Set(), removedMm3: 0 };
   const ed = new Editor(clay, frame, opts.beforeChange);
-  const amount = 1 - Math.exp(-params.strength * dt);
   // shortest way round from the previous angle
   const turn = ((((angle - opts.prevAngle + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
   const cos = Math.cos(angle), sin = Math.sin(angle);
 
+  const wallMin = params.wallMinMm ?? 2 * clay.cell;
   for (const c of contacts) {
     const m = memory.get(c.id);
     // a finger that curls or straightens (push <-> scoop) is still the same touch; a pinch is not
     const same = !!m && (m.kind === c.kind || (m.kind !== 'grab' && c.kind !== 'grab'));
     const prev = m && same && nowMs - m.seenMs <= CLAY_FORGET_MS ? m : null;
     const lx = c.x * cos, lz = c.x * sin; // the contact in the clay's frame
+    const r = c.radiusMm ?? (c.kind === 'scoop' ? params.scoopMm : c.kind === 'palm' ? params.palmMm : c.kind === 'grab' ? params.grabMm : params.fingerMm);
+    const passing = !!prev && dt > 0 && Math.hypot(c.x - prev.x, c.y - prev.y) / dt > PASSING_MM_S;
     let state: ContactState;
+    let ax = c.x, ay = c.y;
+    let dir = prev?.dir ?? null;
+    let touching = prev?.touching ?? false;
     if (c.kind === 'grab') {
       // a pinch grabs if it starts on or near clay; otherwise it waits until it is released
-      state = prev ? prev.state : ed.anyClayNear(lx, c.y, lz, c.radiusMm ?? params.grabMm) ? 'grab' : 'idle';
+      state = prev ? prev.state : ed.anyClayNear(lx, c.y, lz, r) ? 'grab' : 'idle';
+      if (prev) { ax = prev.ax; ay = prev.ay; }
     } else {
-      const inside = insideClay(clay, lx, c.y, lz);
-      state = prev?.state === 'free' || c.trusted || !inside ? 'free' : 'idle';
+      const deepAt = maxInsideMm(r) * (prev?.touching ? 2 : 1);
+      const lr = Math.hypot(lx, lz) || 1;
+      const p = probe(clay, lx, c.y, lz, r, deepAt, dir ? [(dir[0] * lx) / lr, dir[1], (dir[0] * lz) / lr] : undefined);
+      if (p.sd === null && !p.inside) { dir = null; touching = false; } // clear of the clay: the next touch may come from anywhere
+      if (p.deep) touching = false;
+      const wasFree = prev?.state === 'free';
+      // free: it has been clear of the clay (not inside it, and not within its own radius of
+      // the surface) since it appeared, or is the mouse; and it is not deep inside it now.
+      // A hand that appears over the form, fingertips on the outline, does nothing yet.
+      const clear = !p.inside && p.sd === null;
+      state = p.deep ? 'idle' : wasFree || c.trusted || clear ? 'free' : 'idle';
     }
     frame.states.set(c.id, state);
-    memory.set(c.id, { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y });
-    if (state === 'idle' || dt <= 0) continue;
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touching };
+    memory.set(c.id, mem);
+    if (state === 'idle' || dt <= 0 || passing) continue;
 
     const before = ed.writes;
     if (state === 'grab') {
       if (!prev) continue;
-      const r = c.radiusMm ?? params.grabMm;
-      let dx = c.x - prev.x, dy = c.y - prev.y;
-      const len = Math.hypot(dx, dy), max = r / 2;
+      // the held clay follows the pinch, at most 4 x strength mm per second
+      let dx = c.x - ax, dy = c.y - ay;
+      const len = Math.hypot(dx, dy), max = 4 * params.strength * dt;
       if (len < 1e-3) continue;
       if (len > max) { dx *= max / len; dy *= max / len; }
-      ed.drag(lx, c.y, lz, r, dx * cos, dy, dx * sin);
+      // the anchor is on the axis plane at the angle the clay is at now
+      ed.drag(ax * cos, ay, ax * sin, r, dx * cos, dy, dx * sin);
+      mem.ax = ax + dx;
+      mem.ay = ay + dy;
     } else {
-      const r = c.radiusMm ?? (c.kind === 'scoop' ? params.scoopMm : c.kind === 'palm' ? params.palmMm : params.fingerMm);
       // sweep the arc the clay turned through under the finger, so a fast wheel leaves no gaps
-      const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil((Math.abs(c.x) * Math.abs(turn)) / clay.cell)));
+      const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil((Math.abs(c.x) * Math.abs(turn)) / (r / 2))));
+      const sub = dt / steps;
       for (let s = 1; s <= steps; s++) {
         const a = angle - turn * (1 - s / steps);
         const px = c.x * Math.cos(a), pz = c.x * Math.sin(a);
-        const removed = ed.carve(px, c.y, pz, r, amount);
-        if (c.kind !== 'scoop' && params.volume > 0 && removed > 0) ed.deposit(px, c.y, pz, r, removed * params.volume);
+        // once a finger touches, it keeps pushing the way it first pressed: inside a thin wall
+        // the density can't tell which side it came from
+        const rr = Math.hypot(px, pz) || 1;
+        const fixed: [number, number, number] | undefined = mem.dir
+          ? [(mem.dir[0] * px) / rr, mem.dir[1], (mem.dir[0] * pz) / rr] : undefined;
+        const p = probe(clay, px, c.y, pz, r, maxInsideMm(r) * (prev?.touching ? 2 : 1), fixed);
+        if (p.sd === null || p.deep) continue;
+        const pen = r - p.sd; // how far the finger reaches past the surface
+        if (pen <= 0) continue;
+        // the push direction on the axis plane: out from the axis (radial) and up
+        if (!mem.dir) mem.dir = [(p.n[0] * px + p.n[2] * pz) / rr, p.n[1]];
+        if (c.kind === 'scoop') {
+          ed.carve(px, c.y, pz, r, 1 - Math.exp(-params.strength * sub), p.n, wallMin);
+        } else {
+          const move = Math.min(pen * (1 - Math.exp(-params.strength * sub)), 4 * params.strength * sub);
+          const lost = ed.push(px, c.y, pz, p.n, p.sd, move, c.kind === 'palm' ? r * 1.2 : r * 1.6);
+          // what the clay could not absorb comes back up as a bulge around the dent
+          if (params.volume > 0 && lost > 0) {
+            const sx = px + p.n[0] * p.sd, sy2 = c.y + p.n[1] * p.sd, sz2 = pz + p.n[2] * p.sd;
+            ed.deposit(sx, sy2, sz2, r * 1.2, lost * params.volume);
+          }
+        }
       }
       const s = 1 - Math.exp(-params.smooth * (c.kind === 'palm' ? 3 : 1) * dt);
       if (c.kind !== 'scoop' && s > 0 && ed.writes > before) ed.smooth(lx, c.y, lz, r + 2 * clay.cell, s);
     }
-    if (ed.writes > before) frame.acting.add(c.id);
+    if (ed.writes > before) {
+      frame.acting.add(c.id);
+      mem.touching = true;
+      ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
+    }
   }
+  const d = frame.dirty;
+  if (d && d.j0 === 0) fixBed(clay, d.i0 - 1, d.i1 + 1, d.k0 - 1, d.k1 + 1);
   for (const [id, m] of memory) if (nowMs - m.seenMs > CLAY_FORGET_MS) memory.delete(id);
   frame.removedMm3 = (ed.removed / 255) * clay.cell ** 3;
   return frame;
+}
+
+type Probe = {
+  /** the contact's center is inside the clay */
+  inside: boolean;
+  /** so far inside that it can't be touching the surface (a hand in front of the form) */
+  deep: boolean;
+  /** direction into the clay (unit) */
+  n: [number, number, number];
+  /** distance from the contact's center to the surface along n, mm: + outside, - inside.
+   *  null when there is no clay within reach. */
+  sd: number | null;
+};
+
+/** Where the clay is relative to a contact of radius r at (x, y, z), clay frame. */
+function probe(c: Clay, x: number, y: number, z: number, r: number, maxInside: number, fixed?: [number, number, number]): Probe {
+  const d0 = densityAt(c, x, y, z);
+  if (fixed) return march(c, x, y, z, r, maxInside, fixed, d0);
+  // into the clay: the density gradient at about the finger's size
+  const h = Math.max(c.cell, r / 2);
+  let gx = densityAt(c, x + h, y, z) - densityAt(c, x - h, y, z);
+  let gy = densityAt(c, x, y + h, z) - densityAt(c, x, y - h, z);
+  let gz = densityAt(c, x, y, z + h) - densityAt(c, x, y, z - h);
+  let len = Math.hypot(gx, gy, gz);
+  if (len < 4) {
+    // flat density all round (deep inside, or far away): assume the touch comes from the side
+    const rr = Math.hypot(x, z);
+    if (rr > 1e-6) { gx = -x; gy = 0; gz = -z; len = rr; } else { gx = 0; gy = -1; gz = 0; len = 1; }
+  }
+  return march(c, x, y, z, r, maxInside, [gx / len, gy / len, gz / len], d0);
+}
+
+/** Distance from a contact to the surface along n (into the clay). */
+function march(c: Clay, x: number, y: number, z: number, r: number, maxInside: number, n: [number, number, number], d0: number): Probe {
+  const inside = d0 > ISO;
+  const step = c.cell / 4;
+  const at = (t: number) => densityAt(c, x + n[0] * t, y + n[1] * t, z + n[2] * t);
+  if (!inside) {
+    // march into the clay until the surface
+    let prev = d0;
+    for (let t = step; t <= r + c.cell; t += step) {
+      const d = at(t);
+      if (d > ISO) return { inside, deep: false, n, sd: t - step + (step * (ISO - prev)) / (d - prev) };
+      prev = d;
+    }
+    return { inside, deep: false, n, sd: null };
+  }
+  // inside: march back out of the clay
+  let prev = d0;
+  for (let t = step; t <= maxInside; t += step) {
+    const d = at(-t);
+    if (d <= ISO) return { inside, deep: false, n, sd: -(t - step + (step * (prev - ISO)) / (prev - d)) };
+    prev = d;
+  }
+  return { inside, deep: true, n, sd: null };
 }
 
 let scratch = new Uint8Array(0);
@@ -165,11 +292,12 @@ class Editor {
     this.D[o] = v;
     this.removed += old - v;
     this.writes++;
+    const jlo = j === 1 ? 0 : j; // the layer under the bed is redone with it (fixBed)
     const d = this.frame.dirty;
-    if (!d) this.frame.dirty = { i0: i, j0: j, k0: k, i1: i, j1: j, k1: k };
+    if (!d) this.frame.dirty = { i0: i, j0: jlo, k0: k, i1: i, j1: j, k1: k };
     else {
       if (i < d.i0) d.i0 = i; if (i > d.i1) d.i1 = i;
-      if (j < d.j0) d.j0 = j; if (j > d.j1) d.j1 = j;
+      if (jlo < d.j0) d.j0 = jlo; if (j > d.j1) d.j1 = j;
       if (k < d.k0) d.k0 = k; if (k > d.k1) d.k1 = k;
     }
   }
@@ -200,10 +328,13 @@ class Editor {
     return false;
   }
 
-  /** Ease the clay out of a sphere. Returns the density removed (summed over samples). */
-  carve(x: number, y: number, z: number, r: number, amount: number): number {
+  /** Ease the clay out of a sphere, except where less than `wallMin` mm of clay would be left
+   *  behind it (looking along n, into the clay): a scoop never digs through a wall or the
+   *  floor. Returns the density removed (summed over samples). */
+  carve(x: number, y: number, z: number, r: number, amount: number, n: [number, number, number], wallMin: number): number {
     const c = this.clay, [i0, i1, j0, j1, k0, k1] = this.box(x, y, z, r + c.cell);
     const fi = gridI(c, x), fj = gridJ(c, y), fk = gridK(c, z);
+    const ox = -((c.nx - 1) / 2) * c.cell, oy = -0.5 * c.cell, oz = -((c.nz - 1) / 2) * c.cell;
     let removed = 0;
     for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const old = this.D[i + this.sy * j + this.sz * k];
@@ -211,11 +342,49 @@ class Editor {
       // what the clay may be here: air inside the sphere, ramping up over one cell at its edge
       const allowed = Math.round(ISO - ISO * Math.min(1, Math.max(-1, (r - this.dist(i, j, k, fi, fj, fk)) / c.cell)));
       if (old <= allowed) continue;
+      const px = ox + i * c.cell, py = oy + j * c.cell, pz = oz + k * c.cell;
+      const behind = wallMin + c.cell; // a sample at the surface carries half a cell of the wall
+      if (densityAt(c, px + n[0] * behind, py + n[1] * behind, pz + n[2] * behind) <= ISO) continue; // too thin behind
       const v = Math.max(allowed, Math.floor(old - (old - allowed) * amount));
       removed += old - v;
       this.set(i, j, k, v);
     }
     return removed;
+  }
+
+  /** Push: move the clay in front of a contact along n (into the clay) by `move` mm. The clay
+   *  moves as a whole from the surface (at `sd` along n) to PUSH_DEPTH_MM behind it, then the
+   *  motion fades out; across n it fades out at `lateral` mm. Returns the density lost where
+   *  clay was squeezed together (summed over samples), to give back as a bulge. */
+  push(x: number, y: number, z: number, n: [number, number, number], sd: number, move: number, lateral: number): number {
+    const c = this.clay, D = this.D, sy = this.sy, sz = this.sz;
+    const a0 = Math.min(0, sd) - c.cell, a1 = Math.max(0, sd) + PUSH_DEPTH_MM, a2 = a1 + PUSH_FADE_MM;
+    // the region: a cylinder along n; take the box around its bounding sphere
+    const mid = (a0 + a2) / 2, half = Math.hypot(lateral, (a2 - a0) / 2);
+    const mx = x + n[0] * mid, my = y + n[1] * mid, mz = z + n[2] * mid;
+    const [i0, i1, j0, j1, k0, k1] = this.box(mx, my, mz, half);
+    const src = this.snapshot(i0, i1, j0, j1, k0, k1, Math.ceil(move / c.cell) + 2);
+    const ox = -((c.nx - 1) / 2) * c.cell, oy = -0.5 * c.cell, oz = -((c.nz - 1) / 2) * c.cell;
+    const g = move / c.cell; // the move in grid steps
+    let sumBefore = 0, sumAfter = 0;
+    for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const dx = ox + i * c.cell - x, dy = oy + j * c.cell - y, dz = oz + k * c.cell - z;
+      const a = dx * n[0] + dy * n[1] + dz * n[2];
+      if (a < a0 - c.cell || a > a2) continue;
+      const rx = dx - a * n[0], ry = dy - a * n[1], rz = dz - a * n[2];
+      const rho2 = (rx * rx + ry * ry + rz * rz) / (lateral * lateral);
+      if (rho2 >= 1) continue;
+      const lat = (1 - rho2) * (1 - rho2);
+      const ax = a < a0 ? (a - (a0 - c.cell)) / c.cell : a <= a1 ? 1 : 1 - smooth01((a - a1) / (a2 - a1));
+      const w = lat * ax;
+      if (w <= 0) continue;
+      const o = i + sy * j + sz * k;
+      const v = Math.round(this.sample(src, i - n[0] * g * w, j - n[1] * g * w, k - n[2] * g * w));
+      sumBefore += src[o];
+      sumAfter += v;
+      if (v !== D[o]) this.set(i, j, k, v);
+    }
+    return Math.max(0, sumBefore - sumAfter);
   }
 
   /** Put `density` (summed over samples) back as a bulge on the surface just around a sphere. */
@@ -276,6 +445,25 @@ class Editor {
     }
   }
 
+  /** Undo the blur that repeated small moves leave: where the density ramps across the surface
+   *  over much more than a cell, steepen it a little, so the surface stays crisp and a thin
+   *  wall keeps its clay. Leaves a clean ramp (and the surface position) alone. */
+  sharpen(x: number, y: number, z: number, r: number): void {
+    const sy = this.sy, sz = this.sz;
+    const [i0, i1, j0, j1, k0, k1] = this.box(x, y, z, r);
+    const src = this.snapshot(i0, i1, j0, j1, k0, k1, 1);
+    const G = 64; // slope, density per cell, below which the ramp counts as blurred
+    for (let k = k0; k <= k1; k++) for (let j = Math.max(2, j0); j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const o = i + sy * j + sz * k, v = src[o];
+      if (v < 16 || v > 239) continue;
+      const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
+      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz);
+      if (slope >= G) continue;
+      const f = Math.min(1.15, G / Math.max(slope, 1));
+      this.set(i, j, k, Math.round(ISO + (v - ISO) * f));
+    }
+  }
+
   /** a copy of a box of samples (plus a margin) as they are now, to read from while writing.
    *  Same indexing as the grid; samples outside the copied box are stale. */
   private snapshot(i0: number, i1: number, j0: number, j1: number, k0: number, k1: number, margin: number): Uint8Array {
@@ -302,4 +490,9 @@ class Editor {
     const e = src[o + sz] * (1 - u) + src[o + sz + 1] * u, f = src[o + sz + sy] * (1 - u) + src[o + sz + sy + 1] * u;
     return (a * (1 - v) + b * v) * (1 - w) + (e * (1 - v) + f * v) * w;
   }
+}
+
+function smooth01(t: number): number {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
 }

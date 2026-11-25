@@ -6,7 +6,7 @@ import {
   type Clay, type ClayContact, type ClayMemory, type ClayParams, type PresetId,
 } from '../src/geometry';
 
-const P: ClayParams = { strength: 12, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0, smooth: 0 };
+const P: ClayParams = { strength: 3, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0, smooth: 0 };
 const DT = 1 / 30;
 const printer = PRINTERS.filament;
 const preset = (id: PresetId, mode: 'solid' | 'hollow' = 'solid') =>
@@ -100,41 +100,143 @@ describe('clay grid', () => {
   });
 });
 
-describe('sculpting: push', () => {
+/** Clay along a line out from the axis at this angle (degrees) and height: [from, to] mm of
+ *  each stretch of clay, outermost last. */
+function runsAt(clay: Clay, deg: number, y: number): [number, number][] {
+  const out: [number, number][] = [];
+  let start: number | null = null;
+  for (let r = 0; r <= 80; r += 0.25) {
+    const inside = clayAt(clay, deg, r, y);
+    if (inside && start === null) start = r;
+    if (!inside && start !== null) { out.push([start, r]); start = null; }
+  }
+  return out;
+}
+const outerR = (clay: Clay, deg: number, y: number) => runsAt(clay, deg, y).at(-1)?.[1] ?? 0;
+/** clay in one connected piece (6-neighbor flood fill over inside samples) */
+function pieces(clay: Clay): number {
+  const { nx, ny, nz, data } = clay, seen = new Uint8Array(data.length);
+  let count = 0;
+  for (let s = 0; s < data.length; s++) {
+    if (data[s] <= 127.5 || seen[s]) continue;
+    count++;
+    const stack = [s];
+    seen[s] = 1;
+    while (stack.length) {
+      const o = stack.pop()!;
+      for (const d of [1, -1, nx, -nx, nx * ny, -nx * ny]) {
+        const q = o + d;
+        if (q >= 0 && q < data.length && !seen[q] && data[q] > 127.5) { seen[q] = 1; stack.push(q); }
+      }
+    }
+  }
+  void nz;
+  return count;
+}
+/** every vertex near the bed is on it: the base is flat */
+function flatBase(clay: Clay) {
+  const m = clayMesh(clay);
+  let min = Infinity;
+  for (let p = 1; p < m.positions.length; p += 3) min = Math.min(min, m.positions[p]);
+  expect(min).toBeCloseTo(0, 6); // on the bed, never below it
+}
+/** the highest clay straight up at this radius and angle */
+const topAt = (clay: Clay, deg: number, r: number) => { let t = 0; for (let y = 0; y < 200; y += 0.25) if (clayAt(clay, deg, r, y)) t = y; return t; };
+
+describe('sculpting: push moves clay, it never deletes it', () => {
   it('a finger from outside dents the stopped form only where it touches', () => {
-    const { clay, last, snapshots } = run(lump, approach('push', 28, 35, 40));
+    const R0 = outerR(lump, 0, 35);
+    const { clay, last, snapshots } = run(lump, approach('push', R0 - 4, 35, 90));
     expect(last.states.get('a')).toBe('free');
-    expect(clayAt(clay, 0, 30, 35)).toBe(false); // dented here
-    expect(clayAt(lump, 0, 30, 35)).toBe(true);
-    for (const deg of [90, 180, 270]) expect(clayAt(clay, deg, 30, 35)).toBe(true); // not on the other sides
-    expect(clayAt(clay, 0, 30, 10)).toBe(true); // nor lower down
+    expect(outerR(clay, 0, 35)).toBeLessThan(R0 - 2.5); // dented here
+    for (const deg of [90, 180, 270]) expect(outerR(clay, deg, 35)).toBeGreaterThan(R0 - 0.6); // not on the other sides
+    expect(outerR(clay, 0, 8)).toBeGreaterThan(outerR(lump, 0, 8) - 0.6); // nor near the base
     expect(snapshots).toBeGreaterThan(0); // told before the first change of a frame, for the undo snapshot
     expectSound(clay);
+    expect(pieces(clay)).toBe(1);
   });
 
-  it('the same finger against a spinning form cuts a ring all the way round', () => {
-    const { clay } = run(lump, approach('push', 28, 35, 150), {}, 30); // 5 s = 2.5 turns
-    for (let deg = 0; deg < 360; deg += 20) expect(clayAt(clay, deg, 31, 35)).toBe(false);
-    for (let deg = 0; deg < 360; deg += 90) expect(clayAt(clay, deg, 20, 35)).toBe(true);
+  it('keeping volume, the clay pushed in comes back up around the dent', () => {
+    const R0 = outerR(lump, 0, 35);
+    const lost = run(lump, approach('push', R0 - 4, 35, 90), { volume: 0 }).clay;
+    const kept = run(lump, approach('push', R0 - 4, 35, 90), { volume: 1 }).clay;
+    expect(clayVolume(lost)).toBeLessThan(clayVolume(lump) - 300);
+    expect(Math.abs(clayVolume(kept) / clayVolume(lump) - 1)).toBeLessThan(0.01);
+    expectSound(kept);
+  });
+
+  it('is gentle: one pass of the wheel moves the wall a little, more passes build it up', () => {
+    const R0 = outerR(lump, 0, 35);
+    const hold = (frames: number) => approach('push', R0 - 4, 35, frames);
+    const onePass = run(lump, hold(60), {}, 30).clay; // 2 s at 30 rpm = one turn
+    const tenPasses = run(lump, hold(600), {}, 30).clay;
+    const dent = (c: Clay) => R0 - Math.min(...[0, 60, 120, 180, 240, 300].map(d => outerR(c, d, 35)));
+    expect(dent(onePass)).toBeGreaterThan(0.3);
+    expect(dent(onePass)).toBeLessThan(2.5);
+    expect(dent(tenPasses)).toBeGreaterThan(dent(onePass) + 1.5);
+    // all the way round, evenly
+    const rs = [0, 45, 90, 135, 180, 225, 270, 315].map(d => outerR(tenPasses, d, 35));
+    expect(Math.max(...rs) - Math.min(...rs)).toBeLessThan(1.5);
+    expectSound(tenPasses);
+  });
+
+  it('a thin wall bends in as a whole: no holes, no thinning, while spinning for many turns', () => {
+    const bowl = preset('bowl', 'hollow');
+    const y = 35, R0 = outerR(bowl, 0, y);
+    const wall0 = (([a, b]) => b - a)(runsAt(bowl, 0, y).at(-1)!);
+    // a finger coming in from outside over 3 s, then holding 4 mm in, for 15 turns
+    const path: Frame[] = [];
+    for (let k = 0; k < 900; k++) path.push([c('a', 'push', Math.max(R0 - 4, R0 + 12 - k / 5.6), y)]);
+    const { clay } = run(bowl, path, { volume: 0.6, smooth: 1.5 }, 30);
+    for (const deg of [0, 72, 144, 216, 288]) {
+      const runs = runsAt(clay, deg, y);
+      expect(runs).toHaveLength(1); // one wall, not torn
+      const [a, b] = runs[0];
+      expect(b).toBeLessThan(R0 - 3); // pushed in
+      expect(b - a).toBeGreaterThan(Math.min(wall0, 4) - 0.6); // and still as thick
+    }
+    expect(pieces(clay)).toBe(1);
+    expect(insideClay(clay, 0, 50, 0)).toBe(false); // still open inside
     expectSound(clay);
   });
 
-  it('a fast wheel leaves no gaps in the ring', () => {
-    const { clay } = run(lump, approach('push', 30, 35, 300), { strength: 40 }, 90);
-    for (let deg = 0; deg < 360; deg += 5) expect(clayAt(clay, deg, 32, 35)).toBe(false);
+  it('a finger pressed through a thin wall faster than it gives leaves the wall bent, not holed or pushed back', () => {
+    const cup = preset('cup', 'hollow');
+    const y = 45, R0 = outerR(cup, 0, y);
+    const path: Frame[] = [];
+    // 45 mm/s: faster than the clay can give, so the finger ends up in the cup
+    for (let k = 0; k < 24; k++) path.push([c('a', 'push', R0 + 10 - k * 1.5, y)]);
+    const through = run(cup, [...path, ...repeat([c('a', 'push', R0 - 26, y)], 90)]).clay;
+    const runs = runsAt(through, 0, y);
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1]).toBeLessThan(R0 - 1); // bent in
+    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.4); // not thinned
+    expect(pieces(through)).toBe(1);
+  });
+
+  it('pushing near the base keeps the base flat on the bed', () => {
+    const R0 = outerR(lump, 0, 4);
+    const { clay } = run(lump, approach('push', R0 - 4, 4, 300), { volume: 0.6 }, 30);
+    expect(outerR(clay, 0, 4)).toBeLessThan(R0 - 1);
+    flatBase(clay);
+    expectSound(clay);
   });
 
   it('works from the left side too', () => {
-    const { clay } = run(lump, [[c('a', 'push', -80, 35)], ...repeat([c('a', 'push', -28, 35)], 40)]);
-    expect(clayAt(clay, 180, 30, 35)).toBe(false);
-    expect(clayAt(clay, 0, 30, 35)).toBe(true);
+    const R0 = outerR(lump, 180, 35);
+    const { clay } = run(lump, [[c('a', 'push', -80, 35)], ...repeat([c('a', 'push', -(R0 - 4), 35)], 90)]);
+    expect(outerR(clay, 180, 35)).toBeLessThan(R0 - 2.5);
+    expect(outerR(clay, 0, 35)).toBeGreaterThan(R0 - 0.6);
   });
+});
 
+describe('sculpting: hands passing in front of the form do nothing', () => {
   it('a hand first seen in front of the form is ignored until it has been outside', () => {
     const r = run(lump, repeat([c('a', 'push', 10, 35)], 20));
     expect(r.last.states.get('a')).toBe('idle');
     expect(claysEqual(r.clay, lump)).toBe(true);
-    const again = run(r.clay, [[c('a', 'push', 60, 35)], ...repeat([c('a', 'push', 28, 35)], 30)], {}, 0, r.memory);
+    const R0 = outerR(lump, 0, 35);
+    const again = run(r.clay, [[c('a', 'push', 60, 35)], ...repeat([c('a', 'push', R0 - 4, 35)], 30)], {}, 0, r.memory);
     expect(claysEqual(again.clay, lump)).toBe(false);
     // after a long dropout it is new again
     const mem: ClayMemory = new Map();
@@ -143,42 +245,60 @@ describe('sculpting: push', () => {
     expect(sculpt(cloneClay(lump), [c('a', 'push', 10, 35)], mem, { ...o, nowMs: 2 * CLAY_FORGET_MS }).states.get('a')).toBe('idle');
   });
 
-  it('keeping volume, the displaced clay bulges up around the dent', () => {
-    const plain = run(lump, approach('push', 26, 35, 60), { volume: 0 }).clay;
-    const kept = run(lump, approach('push', 26, 35, 60), { volume: 1 }).clay;
-    expect(clayVolume(plain)).toBeLessThan(clayVolume(lump) - 500);
-    expect(clayVolume(kept)).toBeGreaterThan(clayVolume(plain) + 300);
-    expect(clayVolume(kept)).toBeLessThanOrEqual(clayVolume(lump) + 1);
-    expectSound(kept);
+  it('a hand sweeping across the front of the form, from one side to the other, leaves no mark', () => {
+    for (const rpm of [0, 30]) {
+      const sweep: Frame[] = [];
+      for (let x = 90; x >= -90; x -= 9) sweep.push(['8', '12', '16', '4'].map((k, n) => c(`right-${k}`, 'push', x + n * 4, 20 + n * 10)));
+      const { clay } = run(lump, sweep, {}, rpm); // 20 frames, 270 mm/s across
+      expect(Math.abs(clayVolume(clay) - clayVolume(lump))).toBeLessThan(20);
+      for (const deg of [0, 90, 180, 270]) expect(outerR(clay, deg, 35)).toBeGreaterThan(outerR(lump, deg, 35) - 0.6);
+    }
   });
 
-  it('eases in: a short touch dents less than a long one', () => {
-    const short = run(lump, approach('push', 26, 35, 2)).clay, long = run(lump, approach('push', 26, 35, 40)).clay;
-    expect(clayVolume(short)).toBeGreaterThan(clayVolume(long));
-    expect(clayVolume(short)).toBeLessThan(clayVolume(lump));
+  it('a finger that ends up deep inside the clay stops acting until it leaves', () => {
+    const R0 = outerR(lump, 0, 35);
+    const frames: Frame[] = [[c('a', 'push', 80, 35)], ...Array.from({ length: 20 }, (_, k) => [c('a', 'push', R0 - k * 1.5, 35)])];
+    const r = run(lump, frames);
+    expect(r.last.states.get('a')).toBe('idle');
   });
 });
 
 describe('sculpting: scoop, grab, palm', () => {
-  it('curled fingers reaching down into the top scoop out a hollow', () => {
+  it('a curled hand reaching down into the top scoops out a hollow and leaves a floor', () => {
     const path: Frame[] = [[c('a', 'scoop', 0, 110)]];
-    for (let y = 100; y >= 30; y -= 2) path.push([c('a', 'scoop', 0, y)]);
-    const { clay } = run(lump, [...path, ...repeat([c('a', 'scoop', 0, 30)], 20)], { volume: 1 });
+    for (let y = 100; y >= 4; y -= 1) path.push([c('a', 'scoop', 0, y)]);
+    const { clay } = run(lump, [...path, ...repeat([c('a', 'scoop', 0, 4)], 60)]);
     expect(insideClay(clay, 0, 50, 0)).toBe(false); // dug out
-    expect(insideClay(clay, 0, 10, 0)).toBe(true); // the floor is still there
-    expect(insideClay(clay, 25, 40, 0)).toBe(true); // and the wall
     expect(clayVolume(clay)).toBeLessThan(clayVolume(lump) - 3000); // removed, not pushed aside
+    expect(insideClay(clay, 0, 1.5, 0)).toBe(true); // a floor at least the minimum wall thick
+    expect(insideClay(clay, 0, 3, 0)).toBe(true);
+    expect(pieces(clay)).toBe(1);
     expectSound(clay);
   });
 
-  it('a pinch on the surface pulls the clay out with it', () => {
-    const path: Frame[] = [[c('a', 'grab', 34, 35)]];
-    for (let k = 1; k <= 20; k++) path.push([c('a', 'grab', 34 + k, 35)]);
+  it('a scoop never digs through a thin wall', () => {
+    const cup = preset('cup', 'hollow');
+    const y = 45, wall = runsAt(cup, 0, y).at(-1)!;
+    // inside the cup, scraping outward against the wall
+    const path: Frame[] = [[c('a', 'scoop', 0, 120)], [c('a', 'scoop', 0, 80)], [c('a', 'scoop', 10, y)]];
+    for (let k = 0; k < 120; k++) path.push([c('a', 'scoop', wall[0] - 4 + (k % 10) * 0.6, y)]);
+    const { clay } = run(cup, path, { strength: 10 });
+    const runs = runsAt(clay, 0, y);
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.4);
+    expect(pieces(clay)).toBe(1);
+  });
+
+  it('a pinch on the surface pulls the clay out with it, a little at a time', () => {
+    const R0 = outerR(lump, 0, 35);
+    const path: Frame[] = [[c('a', 'grab', R0 - 1, 35)]];
+    for (let k = 1; k <= 60; k++) path.push([c('a', 'grab', R0 - 1 + Math.min(12, k), 35)]);
     const { clay, last } = run(lump, path);
     expect(last.states.get('a')).toBe('grab');
-    expect(clayAt(lump, 0, 46, 35)).toBe(false);
-    expect(clayAt(clay, 0, 46, 35)).toBe(true); // a spout where there was air
-    expect(clayAt(clay, 180, 46, 35)).toBe(false); // only on that side
+    expect(outerR(clay, 0, 35)).toBeGreaterThan(R0 + 5); // a spout where there was air
+    expect(outerR(clay, 180, 35)).toBeLessThan(R0 + 0.6); // only on that side
+    const early = run(lump, path.slice(0, 4)).clay; // after 0.1 s it has only begun to follow
+    expect(outerR(early, 0, 35)).toBeLessThan(R0 + 3);
     expectSound(clay);
   });
 
@@ -189,18 +309,15 @@ describe('sculpting: scoop, grab, palm', () => {
     expect(claysEqual(r.clay, lump)).toBe(true);
   });
 
-  it('an open palm from above squashes the top down and the clay spreads instead of vanishing', () => {
-    // the contact is the middle of the palm: a 22 mm ball whose underside comes down to 58 mm
+  it('an open palm from above presses the top down and the clay spreads instead of vanishing', () => {
+    const top = topAt(lump, 0, 0);
     const path: Frame[] = [[c('a', 'palm', 0, 150)]];
-    for (let y = 140; y >= 80; y -= 2) path.push([c('a', 'palm', 0, y)]);
-    const frames = [...path, ...repeat([c('a', 'palm', 0, 80)], 30)];
-    const lost = run(lump, frames, { volume: 0 }).clay;
+    for (let y = 140; y >= top + 18; y -= 2) path.push([c('a', 'palm', 0, y)]);
+    const frames = [...path, ...repeat([c('a', 'palm', 0, top + 14)], 150)];
     const kept = run(lump, frames, { volume: 1, smooth: 2 }).clay;
-    expect(insideClay(lump, 0, 66, 0)).toBe(true);
-    expect(insideClay(kept, 0, 66, 0)).toBe(false); // pressed down in the middle
-    expect(insideClay(kept, 0, 50, 0)).toBe(true);
-    expect(clayVolume(lost)).toBeLessThan(clayVolume(lump) * 0.97);
-    expect(clayVolume(kept)).toBeGreaterThan(clayVolume(lost) + 1000);
+    expect(topAt(kept, 0, 0)).toBeLessThan(top - 4);
+    expect(Math.abs(clayVolume(kept) / clayVolume(lump) - 1)).toBeLessThan(0.02);
+    flatBase(kept);
     expectSound(kept);
   });
 
@@ -208,7 +325,7 @@ describe('sculpting: scoop, grab, palm', () => {
     expect(run(lump, repeat([], 10)).last.changed).toBe(false);
     const clay = cloneClay(lump), mem: ClayMemory = new Map();
     sculpt(clay, [c('a', 'push', 80, 35)], mem, { dt: DT, nowMs: 0, angle: 0, prevAngle: 0, params: P });
-    expect(sculpt(clay, [c('a', 'push', 28, 35)], mem, { dt: 0, nowMs: 33, angle: 0, prevAngle: 0, params: P }).changed).toBe(false);
+    expect(sculpt(clay, [c('a', 'push', 30, 35)], mem, { dt: 0, nowMs: 33, angle: 0, prevAngle: 0, params: P }).changed).toBe(false);
   });
 });
 
@@ -217,9 +334,10 @@ describe('every sculpted form exports as a closed solid', () => {
     let x = seed * 7919;
     const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     const kinds: ClayContact['kind'][] = ['push', 'push', 'scoop', 'grab', 'palm'];
-    const clay = cloneClay(seed % 2 ? lump : preset('cup', 'hollow'));
+    const start = seed % 2 ? lump : preset('cup', 'hollow');
+    const clay = cloneClay(start);
     const memory: ClayMemory = new Map();
-    const params: ClayParams = { ...P, volume: 0.6, smooth: 1.5 };
+    const params: ClayParams = { ...P, strength: 8, volume: 0.6, smooth: 1.5 };
     let angle = 0;
     const pos = [0, 1, 2].map(() => ({ x: rnd() * 160 - 80, y: rnd() * 120, kind: kinds[Math.floor(rnd() * 5)] }));
     for (let f = 0; f < 300; f++) {
@@ -227,13 +345,14 @@ describe('every sculpted form exports as a closed solid', () => {
       if (f % 100 < 60) angle = (angle + 0.1) % (2 * Math.PI); // spinning, then stopped
       const contacts: ClayContact[] = pos.map((p, i) => {
         if (rnd() < 0.03) { p.x = rnd() * 160 - 80; p.y = rnd() * 120; p.kind = kinds[Math.floor(rnd() * 5)]; } // jump
-        p.x += rnd() * 8 - 4; p.y += rnd() * 8 - 4;
+        p.x += rnd() * 4 - 2; p.y += rnd() * 4 - 2;
         return { id: `c${i}`, kind: p.kind, x: p.x, y: p.y, trusted: rnd() < 0.2 };
       });
       sculpt(clay, contacts, memory, { dt: DT, nowMs: f * 33, angle, prevAngle, params });
     }
-    expect(claysEqual(clay, seed % 2 ? lump : preset('cup', 'hollow'))).toBe(false);
-    if (clayVolume(clay) > 0) expectSound(clay);
+    expect(claysEqual(clay, start)).toBe(false);
+    expectSound(clay);
+    flatBase(clay);
     expect(densityAt(clay, 500, 0, 0)).toBe(0);
   });
 });

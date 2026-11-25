@@ -1,7 +1,7 @@
 // Clay in a project file: run-length packed, then base64. Pure TS.
 // Most of the grid is long runs of air (0) and solid clay (255), so this is small.
 
-import { emptyClay, type Clay } from './clay';
+import { emptyClay, fixBed, type Clay } from './clay';
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -75,7 +75,7 @@ export function unpackClay(p: unknown): Clay | null {
     const edge = i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1;
     const o2 = i + nx * (j + ny * k);
     if (edge) D[o2] = 0;
-    else if (j === 0 && D[o2] > 127) D[o2] = 127; // under the bed: never clay
   }
+  fixBed(clay); // under the bed: never clay, and the base flat at y = 0
   return clay;
 }
