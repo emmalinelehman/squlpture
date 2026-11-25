@@ -4,7 +4,7 @@
 import { handFeatures, rawPose, type HandFeatures, type Point3, type Pose } from './pose';
 
 /** A pose must hold this long before it takes effect, ms. */
-export const HOLD_MS = 120;
+export const HOLD_MS = 80;
 
 export class GestureClassifier {
   /** the pose in effect */
