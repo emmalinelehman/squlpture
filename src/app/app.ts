@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, shapeLimits, shapesEqual, strokeToProfile,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, clampShape, exportFileName, presetShape, shapeLimits, shapesEqual, applyStroke,
   type Mode, type PresetId, type PrinterId, type PrinterProfile, type Shape,
 } from '../geometry';
 import { GESTURE_LABEL, HandControl, type HandReading } from '../gestures/handControl';
@@ -570,7 +570,7 @@ export class App {
     this.stroke = null;
     this.stage.setStroke(null);
     if (!stroke) return;
-    const profile = strokeToProfile(stroke, { rows: this.shape.radii.length, currentHeightMm: this.shape.heightMm, limits: shapeLimits(this.shape, this.printer) });
+    const profile = applyStroke(this.shape, stroke, { limits: shapeLimits(this.shape, this.printer), smoothMm: this.tuning.drawSmoothMm, blendMm: this.tuning.drawBlendMm });
     if (!profile) { this.flash('Stroke too short. Draw the full side of the form.'); return; }
     this.setShape(this.clamped({ ...this.shape, ...profile }));
     this.stage.reframe();

@@ -1,102 +1,128 @@
 import { describe, expect, it } from 'vitest';
-import {
-  MIN_STROKE_FRACTION, PRESETS, PRINTERS, ROWS, bounds, buildExportMesh, checkWatertight, presetShape, radiusAt, shapeLimits,
-  signedVolume, strokeToProfile, type Shape, type StrokePoint,
-} from '../src/geometry';
+import { applyStroke, PRINTERS, presetShape, radiusAt, resampleStroke, shapeLimits, smoothStroke, type Shape, type StrokePoint } from '../src/geometry';
+import { PEN_BRIDGE_MS, Pen } from '../src/gestures/pen';
 
 const printer = PRINTERS.filament;
-const lump = presetShape('lump', { wallMm: printer.wallMm, floorMm: printer.floorMm, mode: 'hollow' });
-const limits = shapeLimits(lump, printer);
-const opts = { rows: ROWS, currentHeightMm: lump.heightMm, limits };
+const cup: Shape = presetShape('cup', { wallMm: 2, floorMm: 2.5, mode: 'hollow' });
+const limits = shapeLimits(cup, printer);
+const opts = { limits, smoothMm: 0, blendMm: 12 };
 
-/** The vase preset's silhouette as a hand would sketch it: `n` points, with a little wobble. */
-function vaseStroke(n: number, { side = 1, topDown = false, wobble = 0 } = {}): StrokePoint[] {
-  const { heightMm, radius } = PRESETS.vase;
-  const pts = Array.from({ length: n }, (_, i) => {
-    const u = i / (n - 1);
-    return { x: side * (radius(u) + wobble * Math.sin(i * 12.9898)), y: u * heightMm };
-  });
-  return topDown ? pts.reverse() : pts;
+/** A vase silhouette r(y) for y in [0, h], as a stroke, sampled every `step` mm. */
+function silhouette(r: (y: number) => number, h: number, step = 2, side = 1): StrokePoint[] {
+  const pts: StrokePoint[] = [];
+  for (let y = 0; y <= h + 1e-9; y += step) pts.push({ x: side * r(y), y });
+  return pts;
 }
+const vase = (y: number) => 30 + 15 * Math.sin((Math.PI * y) / 140);
 
-function maxError(profile: { heightMm: number; radii: number[] }): number {
-  const { heightMm, radius } = PRESETS.vase;
-  let worst = 0;
-  for (let i = 0; i < profile.radii.length; i++) {
-    const u = ((i / (profile.radii.length - 1)) * profile.heightMm) / heightMm;
-    worst = Math.max(worst, Math.abs(profile.radii[i] - radius(u)));
-  }
-  return worst;
-}
-
-describe('spin drawing: stroke to profile (SPEC.md 4.5)', () => {
-  it('a sketched vase silhouette gives a recognizable vase', () => {
-    const p = strokeToProfile(vaseStroke(120, { wobble: 0.8 }), opts)!;
-    expect(p.heightMm).toBeCloseTo(PRESETS.vase.heightMm, 6);
-    expect(p.radii).toHaveLength(ROWS);
-    expect(maxError(p)).toBeLessThan(2.5);
-    // belly wider than the base and the neck, lip flares again
-    const at = (u: number) => p.radii[Math.round(u * (ROWS - 1))];
-    expect(at(0.33)).toBeGreaterThan(at(0) + 10);
-    expect(at(0.33)).toBeGreaterThan(at(0.8) + 15);
-    expect(at(1)).toBeGreaterThan(at(0.8));
+describe('strokes (prompts/02 Step 4)', () => {
+  it('a full stroke from base to rim replaces the profile and sets the height', () => {
+    const p = applyStroke(cup, silhouette(vase, 140), opts)!;
+    expect(p.heightMm).toBeCloseTo(140, 6);
+    const s = { ...cup, ...p };
+    for (const y of [10, 50, 70, 100, 130]) expect(radiusAt(s, y)).toBeCloseTo(vase(y), 0);
   });
 
-  it('gives the same shape drawn on either side of the axis, upward or downward', () => {
-    const a = strokeToProfile(vaseStroke(120), opts)!;
-    const b = strokeToProfile(vaseStroke(120, { side: -1, topDown: true }), opts)!;
-    expect(b.heightMm).toBe(a.heightMm);
-    b.radii.forEach((r, i) => expect(r).toBeCloseTo(a.radii[i], 6));
-  });
-
-  it('fills the gaps of a fast, sparse stroke', () => {
-    const p = strokeToProfile(vaseStroke(9), opts)!;
-    expect(p.radii.every(Number.isFinite)).toBe(true);
-    expect(maxError(p)).toBeLessThan(6);
-  });
-
-  it('ignores strokes shorter than 30% of the height', () => {
-    const short = [{ x: 30, y: 10 }, { x: 32, y: 10 + lump.heightMm * (MIN_STROKE_FRACTION - 0.02) }];
-    expect(strokeToProfile(short, opts)).toBeNull();
-    expect(strokeToProfile([{ x: 30, y: 10 }], opts)).toBeNull();
-    expect(strokeToProfile([], opts)).toBeNull();
-    const sideways = [{ x: 10, y: 40 }, { x: 80, y: 42 }];
-    expect(strokeToProfile(sideways, opts)).toBeNull();
-  });
-
-  it('continues straight down to the base below where the stroke ends', () => {
-    const p = strokeToProfile([{ x: 30, y: 40 }, { x: 40, y: 120 }], opts)!;
-    expect(p.heightMm).toBe(120);
-    const shape = { heightMm: p.heightMm, radii: p.radii };
-    expect(radiusAt(shape, 0)).toBeCloseTo(radiusAt(shape, 30), 0);
-    expect(radiusAt(shape, 0)).toBeCloseTo(30, 0);
-    expect(radiusAt(shape, 120)).toBeCloseTo(40, 0);
-  });
-
-  it('keeps the result inside the printer limits', () => {
-    const wild = [{ x: 0.2, y: -30 }, { x: 400, y: 100 }, { x: 1, y: 900 }];
-    const p = strokeToProfile(wild, opts)!;
-    expect(p.heightMm).toBe(limits.maxH);
-    for (const r of p.radii) {
-      expect(r).toBeGreaterThanOrEqual(limits.minR);
-      expect(r).toBeLessThanOrEqual(limits.maxR);
+  it('draws the same from either side of the axis, and top to bottom', () => {
+    const a = applyStroke(cup, silhouette(vase, 140), opts)!;
+    const left = applyStroke(cup, silhouette(vase, 140, 2, -1), opts)!;
+    const down = applyStroke(cup, silhouette(vase, 140).reverse(), opts)!;
+    for (let i = 0; i < a.radii.length; i++) {
+      expect(left.radii[i]).toBeCloseTo(a.radii[i], 6);
+      expect(down.radii[i]).toBeCloseTo(a.radii[i], 0); // sampled from the other end: within a fraction of a mm
     }
   });
 
-  it('a drawn shape exports watertight in both modes on both printers', () => {
-    for (const pr of [PRINTERS.filament, PRINTERS.resin]) {
-      for (const mode of ['hollow', 'solid'] as const) {
-        const base: Shape = presetShape('lump', { wallMm: pr.wallMm, floorMm: pr.floorMm, mode });
-        const lim = shapeLimits(base, pr);
-        const p = strokeToProfile(vaseStroke(60, { wobble: 1.5 }), { rows: ROWS, currentHeightMm: base.heightMm, limits: lim })!;
-        const shape: Shape = { ...base, ...p };
-        const mesh = buildExportMesh(shape, pr, 48);
-        expect(checkWatertight(mesh.indices, mesh.positions.length / 3).badEdges).toBe(0);
-        expect(signedVolume(mesh)).toBeGreaterThan(0);
-        const b = bounds(mesh.positions);
-        expect(b.min[1]).toBe(0);
-        expect(b.max[1]).toBeCloseTo(shape.heightMm, 9);
-      }
-    }
+  it('a stroke that doubles back keeps the outermost radius at each height', () => {
+    const pts = [...silhouette(() => 30, 140), ...silhouette(() => 20, 140).reverse()];
+    const p = applyStroke(cup, pts, opts)!;
+    expect(Math.min(...p.radii)).toBeCloseTo(30, 6);
+  });
+
+  it('a partial stroke changes only its own height range, blended at its ends', () => {
+    const H = cup.heightMm;
+    const neck = silhouette(() => 18, 30).map(p => ({ x: p.x, y: p.y + 45 })); // y 45..75
+    const p = applyStroke(cup, neck, opts)!;
+    expect(p.heightMm).toBe(H);
+    const s = { ...cup, ...p };
+    expect(radiusAt(s, 20)).toBeCloseTo(radiusAt(cup, 20), 6); // below: untouched
+    expect(radiusAt(s, 85)).toBeCloseTo(radiusAt(cup, 85), 6); // above: untouched
+    expect(radiusAt(s, 60)).toBeCloseTo(18, 0); // middle of the stroke: the stroke
+    // the ends blend: no step at the stroke's edges
+    let maxStep = 0;
+    for (let i = 1; i < s.radii.length; i++) maxStep = Math.max(maxStep, Math.abs(s.radii[i] - s.radii[i - 1]));
+    expect(maxStep).toBeLessThan(3);
+  });
+
+  it('a stroke ending near the bottom snaps to the base', () => {
+    const p = applyStroke(cup, silhouette(() => 25, 60).map(q => ({ x: q.x, y: q.y + 6 })), opts)!; // 6..66
+    expect(p.radii[0]).toBeCloseTo(25, 6);
+  });
+
+  it('a stroke that goes above the rim makes the form taller', () => {
+    const H = cup.heightMm;
+    const p = applyStroke(cup, silhouette(() => 28, 50).map(q => ({ x: q.x, y: q.y + H - 20 })), opts)!; // H-20..H+30
+    expect(p.heightMm).toBeCloseTo(H + 30, 6);
+    expect(radiusAt({ ...cup, ...p }, 20)).toBeCloseTo(radiusAt(cup, 20), 3);
+  });
+
+  it('a stroke with gaps is filled with straight lines', () => {
+    const pts = [{ x: 20, y: 0 }, { x: 20, y: 30 }, { x: 40, y: 90 }, { x: 40, y: 140 }];
+    const p = applyStroke(cup, pts, opts)!;
+    const s = { ...cup, ...p };
+    expect(radiusAt(s, 60)).toBeCloseTo(30, 0);
+  });
+
+  it('smoothing takes hand jitter out of a stroke', () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+    const jittery = silhouette(vase, 140, 1).map(p => ({ x: p.x + rnd() * 4, y: p.y + rnd() * 2 }));
+    const rough = (r: number[]) => r.slice(2).reduce((m, v, i) => Math.max(m, Math.abs(r[i] - 2 * r[i + 1] + v)), 0);
+    const raw = applyStroke(cup, jittery, { ...opts, smoothMm: 0 })!;
+    const smooth = applyStroke(cup, jittery, { ...opts, smoothMm: 4 })!;
+    expect(rough(smooth.radii)).toBeLessThan(rough(raw.radii) / 2);
+  });
+
+  it('there is no minimum length beyond a few mm', () => {
+    expect(applyStroke(cup, [{ x: 20, y: 50 }, { x: 20, y: 52 }], opts)).toBeNull();
+    expect(applyStroke(cup, [{ x: 20, y: 50 }, { x: 21, y: 58 }], opts)).not.toBeNull();
+  });
+
+  it('respects the limits', () => {
+    const p = applyStroke(cup, silhouette(() => 0.5, 140), opts)!;
+    expect(Math.min(...p.radii)).toBeGreaterThanOrEqual(limits.minR - 1e-9);
+  });
+});
+
+describe('stroke helpers', () => {
+  it('resamples at even spacing and keeps the ends', () => {
+    const r = resampleStroke([{ x: 0, y: 0 }, { x: 0, y: 10 }]);
+    expect(r).toHaveLength(11);
+    expect(r[10]).toEqual({ x: 0, y: 10 });
+  });
+
+  it('smoothing keeps the endpoints', () => {
+    const pts = resampleStroke([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 20 }]);
+    const s = smoothStroke(pts, 3);
+    expect(s[0]).toEqual(pts[0]);
+    expect(s[s.length - 1]).toEqual(pts[pts.length - 1]);
+  });
+});
+
+describe('pen', () => {
+  it('bridges a pinch dropout shorter than the bridge time', () => {
+    const p = new Pen();
+    expect(p.update(true, 0).started).toBe(true);
+    expect(p.update(false, 50).down).toBe(true);
+    expect(p.update(false, PEN_BRIDGE_MS - 10).down).toBe(true);
+    expect(p.update(true, PEN_BRIDGE_MS).started).toBe(false);
+  });
+
+  it('ends the stroke after a longer release', () => {
+    const p = new Pen();
+    p.update(true, 0);
+    const e = p.update(false, PEN_BRIDGE_MS + 50);
+    expect(e.ended).toBe(true);
+    expect(e.down).toBe(false);
   });
 });
