@@ -10,6 +10,7 @@ Gesture-controlled 3D sculpting in the browser: sculpt a spinning form of free-f
 - `src/geometry/airStroke.ts`: draw-mode strokes, which ones print, snapping. `solid.ts`: the export, form and strokes merged.
 - `src/app/app.ts`: state, frame loop, undo (clay and strokes together), draw mode. `src/render/stage.ts`: the scene.
 - `src/render/frameBudget.ts`: the performance fallback and the graphics governor.
+- `src/tracking/handTracker.ts`, `handWorker.ts`: hand tracking, in a worker by default. `src/app/perfRecorder.ts`, `perfStats.ts`: the perf report (`P`).
 
 ## Commands
 

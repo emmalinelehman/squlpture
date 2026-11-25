@@ -22,6 +22,9 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
   - Hands up, not touching: 19 fps (interval 52 ms avg, 65 p95), detect 42 ms at 20 Hz with two hands, 3.7 long tasks/s. One-time stalls when hands first appeared: one 730 ms detection, one 465 ms render.
   - Sculpting with both hands: 21 fps (interval 47 ms avg, 63 p95), detect 40 ms at 19 Hz, remesh 8.7 ms avg (12.6 p95) at 9/s, sculpt 1.0 ms (3.5 p95), frame work 6.9 ms (18.9 p95), 7.3 long tasks/s (42% of the time), autosave 7 ms.
   - Rendering is cheap everywhere: scene GPU time 1.6 ms, render submit under 1 ms, camera texture upload 0.3 ms, 55-74 draw calls, 87k triangles.
+  Done since (each commit has its numbers): shaders for the hand overlay and fingertips compile at startup (the 465 ms stall); hand tracking runs in a worker (`src/tracking/handWorker.ts`; `?tracker=main` for the old path, also the fallback); 8 Hz tracking while no hand is in view. Headless CPU-only checks only so far.
+  Waiting for Emmaline: perf reports with the worker on the GPU delegate (default) and on the CPU (`?delegate=cpu`), to choose the default delegate by measurement. Only one hand model exists for tasks-vision (full, float16; its networks take 192 and 224 px), so the detect input size (`?detectWidth=`, 640 now) changes the resize cost and crop sharpness, not the model's time.
+  Noticed: at full rate the tracker skips a camera frame that comes a hair under 33.3 ms after the last run, which may be why it ran at 17-20 Hz rather than 30. Not changed yet.
   Ranking: (1) hand detection on the main thread, about 75% of it with two hands; every detection is a 40-60 ms long task, which is what drops frames to about 20 fps. (2) the one-time stalls when hands first appear (likely model and shader warm-up). (3) remesh and sculpt while sculpting. (4) autosave. Rendering, the camera upload and draw calls are small. Palm detection with no hands (21 ms) costs about half of tracking two hands (40 ms), not more. Each later step is measured before and after with this report.
 
 **Then: air drawing, ribbons first**
@@ -31,7 +34,7 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
 4. Then likely: depth for strokes (a webcam can't see it; hand size as depth is an idea), tapering ribbon ends, ribbon width on the Draw bar instead of only in tuning.
 
 **Open issues**
-- Sculpting with real hands is not sensitive enough (Emmaline, 2026-11-25). Not tuned yet: the performance work must not change sculpting behavior. The tuning panel (Shift+T, strength) is the stopgap.
+- Sculpting with real hands is not sensitive enough (Emmaline, 2026-11-25). Not tuned yet: the performance work must not change sculpting behavior. The tuning panel (Shift+T, strength) is the stopgap. Next after the performance work, aimed at the feel of real clay, not just a stronger value.
 - Frame time and tracking rate are not measured on the real GPU since the graphics changes. Ask for perf reports (`P`) with Safe graphics on and off before raising any camera-on default.
 - Never run a GPU-accelerated headless browser on this Mac: three machine hangs on 2026-11-24 came from one running next to her Chrome. A local Claude Code hook blocks it; CPU-only (SwiftShader) runs are allowed.
 - At 1x with the camera on, edges may look more jagged than at 1.5x (she asked for smooth edges earlier). The governor's 1.25x step is the compromise.
