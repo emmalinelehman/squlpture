@@ -165,21 +165,6 @@ describe('sculpting: push moves clay, it never deletes it', () => {
     expectSound(kept);
   });
 
-  it('is gentle: one pass of the wheel moves the wall a little, more passes build it up', () => {
-    const R0 = outerR(lump, 0, 35);
-    const hold = (frames: number) => approach('push', R0 - 4, 35, frames);
-    const onePass = run(lump, hold(60), {}, 30).clay; // 2 s at 30 rpm = one turn
-    const tenPasses = run(lump, hold(600), {}, 30).clay;
-    const dent = (c: Clay) => R0 - Math.min(...[0, 60, 120, 180, 240, 300].map(d => outerR(c, d, 35)));
-    expect(dent(onePass)).toBeGreaterThan(0.3);
-    expect(dent(onePass)).toBeLessThan(2.5);
-    expect(dent(tenPasses)).toBeGreaterThan(dent(onePass) + 1.5);
-    // all the way round, evenly
-    const rs = [0, 45, 90, 135, 180, 225, 270, 315].map(d => outerR(tenPasses, d, 35));
-    expect(Math.max(...rs) - Math.min(...rs)).toBeLessThan(1.5);
-    expectSound(tenPasses);
-  });
-
   it('a thin wall bends in as a whole: no holes, no thinning, while spinning for many turns', () => {
     const bowl = preset('bowl', 'hollow');
     const y = 35, R0 = outerR(bowl, 0, y);
@@ -249,6 +234,64 @@ function sampled(start: Clay, at: (t: number) => Frame, trackHz: number, fps: nu
 
 /** The app's default strength (src/app/tuning.ts): the clay keeps up with a hand. */
 const FEEL: Partial<ClayParams> = { strength: 20, volume: 0.6, smooth: 1.5 };
+
+describe('throwing: on the spinning wheel it behaves like a potter\'s wheel', () => {
+  const squeeze = (R: number, y: number, depth: number, frames: number) => [[c('l', 'push', -(R + 12), y), c('r', 'push', R + 12, y)],
+    ...Array.from({ length: frames }, (_, k) => { const x = Math.max(R - depth, R + 12 - 1.5 * (k + 1)); return [c('l', 'push', -x, y), c('r', 'push', x, y)]; })];
+
+  it('a push shapes the whole ring at once, evenly, not a groove that goes round', () => {
+    const R0 = outerR(lump, 0, 35);
+    // a sixth of a turn after the finger arrives, 4 mm in
+    const { clay } = run(lump, approach('push', R0 - 4, 35, 10), FEEL, 30);
+    const dents = [0, 60, 120, 180, 240, 300].map(d => R0 - outerR(clay, d, 35));
+    expect(Math.min(...dents)).toBeGreaterThan(2);
+    expect(Math.max(...dents) - Math.min(...dents)).toBeLessThan(0.6);
+    expectSound(clay);
+  });
+
+  it('squeezing with both hands cones the form up: narrower, taller, the same clay', () => {
+    const R0 = outerR(lump, 0, 30), top0 = topAt(lump, 0, 0);
+    const { clay } = run(lump, squeeze(R0, 30, 10, 60), FEEL, 30);
+    expect(outerR(clay, 90, 30)).toBeLessThan(R0 - 8);
+    expect(topAt(clay, 0, 0)).toBeGreaterThan(top0 + 5);
+    expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(0.01);
+    flatBase(clay);
+    expectSound(clay);
+  });
+
+  it('pushing a cup wall in collars it: the rim rises, the wall stays whole and as thick', () => {
+    const cup = preset('cup', 'hollow');
+    const R0 = outerR(cup, 0, 60), rim0 = topAt(cup, 0, R0 - 2);
+    const { clay } = run(cup, squeeze(R0, 60, 6, 80), FEEL, 30);
+    expect(outerR(clay, 45, 60)).toBeLessThan(R0 - 5); // narrowed
+    expect(Math.max(...[0, 4, 8].map(d => topAt(clay, 0, R0 - 2 - d)))).toBeGreaterThan(rim0 + 0.8); // taller
+    for (const deg of [0, 90, 180]) {
+      const runs = runsAt(clay, deg, 60);
+      expect(runs).toHaveLength(1);
+      expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.5);
+    }
+    expect(Math.abs(clayVolume(clay) / clayVolume(cup) - 1)).toBeLessThan(0.03);
+    expect(pieces(clay)).toBe(1);
+    expectSound(clay);
+  });
+
+  it('pressing down at the center opens the lump, and the clay rises around the opening', () => {
+    const top0 = topAt(lump, 0, 0), rim0 = topAt(lump, 0, 15);
+    const frames: Frame[] = [[c('a', 'push', 0.5, top0 + 12)], ...Array.from({ length: 60 }, (_, k) => [c('a', 'push', 0.5, Math.max(top0 - 25, top0 + 10 - 1.5 * k))])];
+    const { clay } = run(lump, frames, FEEL, 30);
+    expect(topAt(clay, 0, 0)).toBeLessThan(top0 - 20); // opened
+    expect(topAt(clay, 0, 15)).toBeGreaterThanOrEqual(rim0); // the clay went up around it, not away
+    expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(0.01);
+    expectSound(clay);
+  });
+
+  it('on a slow wheel (under 10 rpm) a touch still sweeps an arc, not the whole ring', () => {
+    const R0 = outerR(lump, 0, 35);
+    const { clay } = run(lump, approach('push', R0 - 4, 35, 15), FEEL, 5); // half a second at 5 rpm: 15 degrees
+    expect(R0 - outerR(clay, 0, 35)).toBeGreaterThan(2);
+    expect(R0 - outerR(clay, 180, 35)).toBeLessThan(0.3);
+  });
+});
 
 describe('sculpting: it feels like clay (the default strength)', () => {
   it('on a spinning form, a fingertip held in cuts most of its depth on the first pass and all of it within two turns', () => {

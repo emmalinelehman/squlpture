@@ -47,7 +47,8 @@ export type ClayParams = {
   palmMm: number;
   /** radius of clay a pinch carries with it, mm */
   grabMm: number;
-  /** 0..1: how much of the clay a push displaces comes back up as a bulge around it */
+  /** 0..1: how much of the clay a push displaces comes back up as a bulge around it. While
+   *  throwing (wheel spinning) all of it rises, unless this is 0. */
   volume: number;
   /** per second: smoothing where a finger pushes */
   smooth: number;
@@ -100,6 +101,13 @@ export const MAX_PUSH_MM_S = 150;
 /** An open palm gives at this fraction of the strength: it pushes over its whole radius (no
  *  fingertip to end at), so at full strength it would bulldoze a dent ahead of the hand. */
 export const PALM_RATE = 1 / 3;
+/** Above this spin (rad/s, about 10 rpm) the wheel is throwing: a push shapes the whole ring at
+ *  once, as on a real wheel turning fast under a slow hand, and the clay it displaces rises
+ *  (squeezing cones the form up; pushing a wall in lifts the rim). Slower, a touch sweeps
+ *  the arc the clay turns through; stopped, it shapes one spot. */
+export const THROW_MIN_RAD_S = 1;
+/** How far out from a downward press the displaced clay rises, as a rim around it, mm. */
+const RIM_REACH_MM = 30;
 /** How deep behind a pushed surface the clay moves as a whole (so a wall bends instead of
  *  thinning), and over how much more the motion fades out, mm. */
 const PUSH_DEPTH_MM = 10;
@@ -141,6 +149,9 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
   const cos = Math.cos(angle), sin = Math.sin(angle);
 
   const wallMin = params.wallMinMm ?? 2 * clay.cell;
+  const throwing = dt > 0 && Math.abs(turn) / dt > THROW_MIN_RAD_S;
+  /** clay displaced while throwing, put back on the up-facing surface after all contacts */
+  const rise = { yMin: Infinity, rhoMin: Infinity, rhoMax: 0, density: 0 };
   for (const c of contacts) {
     const m = memory.get(c.id);
     // a finger that curls or straightens (push <-> scoop) is still the same touch; a pinch is not
@@ -185,7 +196,9 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
 
-    const before = ed.writes;
+    const before = ed.writes, removedBefore = ed.removed;
+    /** throwing: where the clay this contact displaces rises to (set by the ring push) */
+    let riseTo: { yMin: number; rhoMin: number; rhoMax: number } | null = null;
     if (state === 'grab') {
       if (!prev) continue;
       // the held clay follows the pinch, at most 4 x strength mm per second
@@ -197,6 +210,37 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
       ed.drag(ax * cos, ay, ax * sin, r, dx * cos, dy, dx * sin);
       mem.ax = ax + dx;
       mem.ay = ay + dy;
+    } else if (throwing && c.kind !== 'scoop') {
+      // throwing: the whole ring at this height answers at once
+      const rr = Math.hypot(lx, lz) || 1;
+      const fixed: [number, number, number] | undefined = mem.dir
+        ? [(mem.dir[0] * lx) / rr, mem.dir[1], (mem.dir[0] * lz) / rr] : undefined;
+      const p = probe(clay, lx, c.y, lz, r, prev?.touching ? Math.max(TOUCHING_DEEP_MM, maxInsideMm(r)) : maxInsideMm(r), fixed);
+      const reach = c.kind === 'push' && c.radiusMm === undefined ? PUSH_REACH_MM : r;
+      if (p.sd !== null && !p.deep && reach - p.sd > 0) {
+        if (!mem.dir) { mem.dir = [(p.n[0] * lx + p.n[2] * lz) / rr, p.n[1]]; mem.touchAt = [c.x, c.y]; }
+        const pen = reach - p.sd;
+        const k = c.kind === 'palm' ? params.strength * PALM_RATE : params.strength;
+        const move = Math.min(pen * (1 - Math.exp(-k * dt)), MAX_PUSH_MM_S * dt);
+        const nl = Math.hypot(mem.dir[0], mem.dir[1]) || 1;
+        const nr = mem.dir[0] / nl, ny = mem.dir[1] / nl;
+        const base = c.kind === 'palm' ? r * 1.2 : r * 1.6;
+        const sx0 = lx + p.n[0] * p.sd, sy0 = c.y + p.n[1] * p.sd, sz0 = lz + p.n[2] * p.sd;
+        const thin = clayThickness(clay, sx0, sy0, sz0, p.n, THIN_WALL_MM) < THIN_WALL_MM;
+        const lateral = thin ? Math.max(base, 3 * (pressedMm(c, mem) + reach)) : base;
+        ed.ringPush(Math.abs(c.x), c.y, nr, ny, p.sd, move, lateral);
+        // the clay goes up. Squeezed in from the side: the clay inside the ring rises, onto
+        // the top of the form above the press. Pressed down from above (opening,
+        // flattening): onto the surface around the press, which rises into a rim.
+        const down = ny < -0.7, rc = Math.abs(c.x);
+        riseTo = {
+          yMin: down ? c.y - lateral : c.y + lateral * 0.6,
+          rhoMin: down ? rc + lateral : 0,
+          rhoMax: down ? rc + lateral + RIM_REACH_MM : rc + lateral,
+        };
+      }
+      const s = 1 - Math.exp(-params.smooth * (c.kind === 'palm' ? 3 : 1) * dt);
+      if (s > 0 && ed.writes > before) ed.ringSmooth(Math.abs(c.x), c.y, r + 2 * clay.cell, s);
     } else {
       // sweep the arc the clay turned through under the finger, so a fast wheel leaves no gaps
       const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil((Math.abs(c.x) * Math.abs(turn)) / (r / 2))));
@@ -245,9 +289,19 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
       frame.acting.add(c.id);
       mem.touching = true;
       // moving clay (push, palm, pinch) resamples it, which blurs; a scoop only removes clay
-      if (c.kind !== 'scoop') ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
+      if (throwing && c.kind !== 'scoop' && c.kind !== 'grab') ed.ringSharpen(Math.abs(c.x), c.y, r * 2.2 + PUSH_DEPTH_MM);
+      else if (c.kind !== 'scoop') ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
+    }
+    // what this contact displaced, net of smoothing and sharpening, rises (throwing)
+    const lostNet = ed.removed - removedBefore;
+    if (riseTo && params.volume > 0 && lostNet > 0) {
+      rise.yMin = Math.min(rise.yMin, riseTo.yMin);
+      rise.rhoMin = Math.min(rise.rhoMin, riseTo.rhoMin);
+      rise.rhoMax = Math.max(rise.rhoMax, riseTo.rhoMax);
+      rise.density += lostNet; // on the wheel none of it is lost: the form gets taller
     }
   }
+  if (rise.density > 0) ed.raise(rise.yMin, rise.rhoMin, rise.rhoMax, rise.density);
   const d = frame.dirty;
   if (d && d.j0 === 0) fixBed(clay, d.i0 - 1, d.i1 + 1, d.k0 - 1, d.k1 + 1);
   for (const [id, m] of memory) if (nowMs - m.seenMs > CLAY_FORGET_MS) memory.delete(id);
@@ -331,6 +385,10 @@ function march(c: Clay, x: number, y: number, z: number, r: number, maxInside: n
 }
 
 let scratch = new Uint8Array(0);
+/** columns of a ring (annulus()): grid i, k and distance from the axis */
+let colI = new Int32Array(0), colK = new Int32Array(0), colRho = new Float64Array(0);
+/** raise(): the top surface samples found, as column * (ny + 1) + j */
+let skin = new Int32Array(0);
 
 /** The operations on the grid. Never writes the outermost samples (they stay air, which keeps
  *  the surface closed) and tracks what changed. */
@@ -422,7 +480,10 @@ class Editor {
    *  clay was squeezed together (summed over samples), to give back as a bulge. */
   push(x: number, y: number, z: number, n: [number, number, number], sd: number, move: number, lateral: number): number {
     const c = this.clay, D = this.D, sy = this.sy, sz = this.sz;
-    const a0 = Math.min(0, sd) - c.cell, a1 = Math.max(0, sd) + PUSH_DEPTH_MM, a2 = a1 + PUSH_FADE_MM;
+    // from up to PUSH_DEPTH_MM in front of the finger: at the sides of a dent the wall's outer
+    // surface lies on the finger's side of it, and must move with the inner one (or the wall
+    // thickens there)
+    const a0 = Math.min(0, sd) - Math.min(lateral, PUSH_DEPTH_MM), a1 = Math.max(0, sd) + PUSH_DEPTH_MM, a2 = a1 + PUSH_FADE_MM;
     // the region: a cylinder along n; take the box around its bounding sphere
     const mid = (a0 + a2) / 2, half = Math.hypot(lateral, (a2 - a0) / 2);
     const mx = x + n[0] * mid, my = y + n[1] * mid, mz = z + n[2] * mid;
@@ -449,6 +510,144 @@ class Editor {
       if (v !== D[o]) this.set(i, j, k, v);
     }
     return Math.max(0, sumBefore - sumAfter);
+  }
+
+  /** The grid columns whose axis distance is rho0..rho1 (mm), into the shared scratch arrays.
+   *  Returns how many. Only the columns of the ring are visited, not the square around it. */
+  private annulus(rho0: number, rho1: number): number {
+    const c = this.clay, ci = (c.nx - 1) / 2, ck = (c.nz - 1) / 2;
+    if (colI.length < c.nx * c.nz) { colI = new Int32Array(c.nx * c.nz); colK = new Int32Array(c.nx * c.nz); colRho = new Float64Array(c.nx * c.nz); }
+    const lo2 = Math.max(0, rho0) ** 2, hi = Math.max(0, rho1), hi2 = hi * hi, g = hi / c.cell;
+    const k0 = Math.max(1, Math.floor(ck - g)), k1 = Math.min(c.nz - 2, Math.ceil(ck + g));
+    let n = 0;
+    for (let k = k0; k <= k1; k++) {
+      const z = (k - ck) * c.cell, rest = hi2 - z * z;
+      if (rest < 0) continue;
+      const w = Math.sqrt(rest) / c.cell;
+      const i0 = Math.max(1, Math.floor(ci - w)), i1 = Math.min(c.nx - 2, Math.ceil(ci + w));
+      for (let i = i0; i <= i1; i++) {
+        const x = (i - ci) * c.cell, r2 = x * x + z * z;
+        if (r2 < lo2 || r2 > hi2) continue;
+        colI[n] = i; colK[n] = k; colRho[n] = Math.sqrt(r2); n++;
+      }
+    }
+    return n;
+  }
+
+  /** A snapshot covering the disc of radius rho1 between heights y0 and y1. */
+  private discSnapshot(rho1: number, y0: number, y1: number, margin: number): Uint8Array {
+    const c = this.clay, g = rho1 / c.cell, ci = (c.nx - 1) / 2, ck = (c.nz - 1) / 2;
+    return this.snapshot(Math.max(1, Math.floor(ci - g)), Math.min(c.nx - 2, Math.ceil(ci + g)),
+      Math.max(1, Math.floor(gridJ(c, y0))), Math.min(c.ny - 2, Math.ceil(gridJ(c, y1))),
+      Math.max(1, Math.floor(ck - g)), Math.min(c.nz - 2, Math.ceil(ck + g)), margin);
+  }
+
+  /** push() for the whole ring at once (throwing): the same move along (nr, ny) on the axis
+   *  plane, at every angle around the axis, for a contact at radius rc and height yc. */
+  ringPush(rc: number, yc: number, nr: number, ny: number, sd: number, move: number, lateral: number): number {
+    const c = this.clay, D = this.D, sy = this.sy, sz = this.sz, cell = c.cell;
+    const a0 = Math.min(0, sd) - Math.min(lateral, PUSH_DEPTH_MM), a1 = Math.max(0, sd) + PUSH_DEPTH_MM, a2 = a1 + PUSH_FADE_MM; // as in push()
+    const ra = rc + nr * (a0 - cell), rb = rc + nr * a2, ya = yc + ny * (a0 - cell), yb = yc + ny * a2;
+    const rho0 = Math.min(ra, rb) - lateral - cell, rho1 = Math.max(ra, rb) + lateral;
+    const y0 = Math.min(ya, yb) - lateral, y1 = Math.max(ya, yb) + lateral;
+    const src = this.discSnapshot(rho1, y0, y1, Math.ceil(move / cell) + 2);
+    const n = this.annulus(rho0, rho1);
+    const j0 = Math.max(1, Math.floor(gridJ(c, y0))), j1 = Math.min(c.ny - 2, Math.ceil(gridJ(c, y1)));
+    const ci = (c.nx - 1) / 2, ck = (c.nz - 1) / 2, inv = 1 / (lateral * lateral);
+    let sumBefore = 0, sumAfter = 0;
+    for (let m = 0; m < n; m++) {
+      const i = colI[m], k = colK[m], rho = colRho[m], dr = rho - rc;
+      const x = (i - ci) * cell, z = (k - ck) * cell;
+      for (let j = j0; j <= j1; j++) {
+        const dy = (j - 0.5) * cell - yc;
+        const a = dr * nr + dy * ny;
+        if (a < a0 - cell || a > a2) continue;
+        const rx = dr - a * nr, ry = dy - a * ny;
+        const rho2 = (rx * rx + ry * ry) * inv;
+        if (rho2 >= 1) continue;
+        const ax = a < a0 ? (a - (a0 - cell)) / cell : a <= a1 ? 1 : 1 - smooth01((a - a1) / (a2 - a1));
+        const w = (1 - rho2) * (1 - rho2) * ax;
+        if (w <= 0) continue;
+        const sc = rho > 1e-6 ? (rho - nr * move * w) / rho : 0; // the source at the same angle
+        const o = i + sy * j + sz * k;
+        const v = Math.round(this.sample(src, x * sc / cell + ci, (j - 0.5) - ny * move * w / cell + 0.5, z * sc / cell + ck));
+        sumBefore += src[o];
+        sumAfter += v;
+        if (v !== D[o]) this.set(i, j, k, v);
+      }
+    }
+    return Math.max(0, sumBefore - sumAfter);
+  }
+
+  /** smooth() around the whole ring through (rc, yc), within r of it on the axis plane. */
+  ringSmooth(rc: number, yc: number, r: number, amount: number): void {
+    const c = this.clay, sy = this.sy, sz = this.sz, cell = c.cell;
+    const src = this.discSnapshot(rc + r, yc - r, yc + r, 1);
+    const n = this.annulus(rc - r, rc + r);
+    const j0 = Math.max(1, Math.floor(gridJ(c, yc - r))), j1 = Math.min(c.ny - 2, Math.ceil(gridJ(c, yc + r)));
+    for (let m = 0; m < n; m++) {
+      const i = colI[m], k = colK[m], dr = colRho[m] - rc;
+      for (let j = j0; j <= j1; j++) {
+        const dy = (j - 0.5) * cell - yc, d = Math.sqrt(dr * dr + dy * dy);
+        if (d >= r) continue;
+        const o = i + sy * j + sz * k;
+        const avg = (src[o] * 2 + src[o - 1] + src[o + 1] + src[o - sy] + src[o + sy] + src[o - sz] + src[o + sz]) / 8;
+        this.set(i, j, k, Math.round(src[o] + (avg - src[o]) * amount * (1 - d / r)));
+      }
+    }
+  }
+
+  /** sharpen() around the whole ring through (rc, yc). */
+  ringSharpen(rc: number, yc: number, r: number): void {
+    const c = this.clay, sy = this.sy, sz = this.sz, cell = c.cell;
+    const src = this.discSnapshot(rc + r, yc - r, yc + r, 1);
+    const n = this.annulus(rc - r, rc + r);
+    const j0 = Math.max(2, Math.floor(gridJ(c, yc - r))), j1 = Math.min(c.ny - 2, Math.ceil(gridJ(c, yc + r)));
+    for (let m = 0; m < n; m++) {
+      const i = colI[m], k = colK[m], dr = colRho[m] - rc;
+      for (let j = j0; j <= j1; j++) {
+        const o = i + sy * j + sz * k, v = src[o];
+        if (v < 16 || v > 239) continue;
+        const dy = (j - 0.5) * cell - yc;
+        if (dr * dr + dy * dy >= r * r) continue;
+        const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
+        const slope = Math.sqrt(gx * gx + gy * gy + gz * gz);
+        if (slope >= ISO) continue;
+        this.set(i, j, k, Math.round(ISO + (v - ISO) * Math.min(1.5, ISO / Math.max(slope, 1))));
+      }
+    }
+  }
+
+  /** Throwing: put `density` (summed over samples) back on the top surface of the columns
+   *  rhoMin..rhoMax from the axis, at or above height yMin, evenly, so the form grows taller
+   *  there. Each column is read from the top down to its first clay, so mostly a few samples. */
+  raise(yMin: number, rhoMin: number, rhoMax: number, density: number): void {
+    const c = this.clay, D = this.D, sy = this.sy, sz = this.sz;
+    const n = this.annulus(rhoMin, rhoMax);
+    const j0 = Math.max(2, Math.ceil(gridJ(c, yMin))), j1 = c.ny - 2;
+    if (skin.length < n) skin = new Int32Array(c.nx * c.nz);
+    let count = 0;
+    for (let m = 0; m < n; m++) {
+      const col = colI[m] + sz * colK[m];
+      for (let j = j1 - 1; j >= j0 - 1; j--) {
+        if (D[col + sy * j] <= ISO) continue;
+        // the first clay from the top: the sample over it carries the surface
+        if (j + 1 >= j0 && j + 1 <= j1) skin[count++] = m * (c.ny + 1) + j + 1;
+        break;
+      }
+    }
+    if (!count) return;
+    const per = density / count;
+    let acc = 0;
+    for (let q = 0; q < count; q++) {
+      acc += per;
+      const add = Math.floor(acc);
+      if (add <= 0) continue;
+      acc -= add;
+      const m = Math.floor(skin[q] / (c.ny + 1)), j = skin[q] - m * (c.ny + 1);
+      const i = colI[m], k = colK[m];
+      this.set(i, j, k, D[i + sy * j + sz * k] + add);
+    }
   }
 
   /** Put `density` (summed over samples) back as a bulge on the surface just around a sphere. */

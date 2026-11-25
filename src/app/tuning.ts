@@ -46,7 +46,7 @@ export const TUNING_DEFS: TuningDef[] = [
   { key: 'grabMm', group: 'Shaping', label: 'Pinch size', min: 6, max: 40, step: 1, def: 16, unit: 'mm',
     help: 'How much clay a pinch carries with it. It also grabs from this far away.' },
   { key: 'volume', group: 'Shaping', label: 'Keep volume', min: 0, max: 1, step: 0.05, def: 0.6,
-    help: 'How much of the clay a push displaces bulges up around the dent. 0 = it just disappears.' },
+    help: 'With the wheel stopped: how much of the clay a push displaces bulges up around the dent. Spinning, all of it rises and the form gets taller. 0 = it just disappears.' },
   { key: 'smooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
     help: 'Smoothing where a finger pushes, so tracking noise never leaves the clay rough.' },
   { key: 'drawSmoothMm', group: 'Draw', label: 'Stroke smoothing', min: 0, max: 15, step: 0.5, def: 4, unit: 'mm',
