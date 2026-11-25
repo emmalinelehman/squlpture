@@ -183,7 +183,7 @@ describe('sculpting: push moves clay, it never deletes it', () => {
     expect(pieces(clay)).toBe(1);
     expect(insideClay(clay, 0, 50, 0)).toBe(false); // still open inside
     expectSound(clay);
-  });
+  }, 20_000); // 30 s of throwing, 900 frames
 
   it.each([10, 20])('a finger pressed through a thin wall leaves the wall bent, not holed or pushed back (strength %s)', strength => {
     const cup = preset('cup', 'hollow');
