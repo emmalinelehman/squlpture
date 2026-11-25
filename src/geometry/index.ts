@@ -9,3 +9,6 @@ export * from './export';
 export * from './checks';
 export * from './stroke';
 export * from './touch';
+export * from './clay';
+export * from './isosurface';
+export * from './clayTools';
