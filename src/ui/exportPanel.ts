@@ -1,7 +1,7 @@
 // Export panel (SPEC.md 6.2): printer, checks, readouts, STL download.
 // Sits at the right edge so it never covers the form.
 
-import { PRINTERS, cloneClay, pendingWatertight, runClayChecks, type AirStroke, type Check, type Clay, type PrinterId, type PrinterProfile, type Report, type StrokeStatus } from '../geometry';
+import { PRINTERS, clayToBlob, pendingWatertight, runClayChecks, type AirStroke, type Check, type Clay, type PrinterId, type PrinterProfile, type Report, type StrokeStatus } from '../geometry';
 import type { ExportRequest, ExportResponse } from '../app/exportWorker';
 
 export type ExportPanelHost = {
@@ -121,7 +121,7 @@ export class ExportPanel {
     const id = ++this.reqId;
     const { strokes, strokeStatus } = this.host;
     const printing = strokes.filter((_, i) => strokeStatus[i]?.valid);
-    const req: ExportRequest = { id, clay: cloneClay(this.host.clay), strokes: printing, wantSTL, time: Date.now() };
+    const req: ExportRequest = { id, clay: clayToBlob(this.host.clay), strokes: printing, wantSTL, time: Date.now() };
     const w = this.getWorker();
     return new Promise(resolve => {
       const onMsg = (e: MessageEvent<ExportResponse>) => {

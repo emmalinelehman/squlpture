@@ -8,6 +8,7 @@ export * from './export';
 export * from './checks';
 export * from './clay';
 export * from './isosurface';
+export * from './clayChunks';
 export * from './clayTools';
 export * from './clayPack';
 export * from './clayChecks';

@@ -4,8 +4,8 @@ import * as THREE from 'three';
 
 import {
   DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, axisToClay, buildStroke, checkStrokes, clayBounds, claysEqual, cloneClay, exportFileName,
-  presetClay, previewStatus, sculpt, snapStroke, solidBox,
-  type AirStroke, type Clay, type ClayContact, type ClayMemory, type PresetId, type PrinterId, type PrinterProfile, type SampleBox, type SculptFrame,
+  presetClay, previewStatus, snapStroke, solidBox,
+  type AirStroke, type Clay, type ClayContact, type ContactState, type PresetId, type PrinterId, type PrinterProfile,
   type StrokeKind, type StrokeStatus, type ToolKind,
 } from '../geometry';
 import { HandControl } from '../gestures/handControl';
@@ -35,12 +35,14 @@ import { tuningValue, storedTuning, validTuning, type Tuning } from './tuning';
 import { TuningPanel } from '../ui/tuningPanel';
 import { DebugOverlay } from '../ui/debugOverlay';
 import { PerfRecorder } from './perfRecorder';
+import { applyPatch, type EngineResult } from './clayEngine';
+import { SculptClient } from './sculptClient';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const SIDES: Side[] = ['left', 'right'];
-/** the display mesh follows a touch at most this often, ms */
-const MESH_EVERY_MS = 30;
-/** undo steps kept: each is a copy of the clay grid (about 0.7 MB) */
+/** the longest step of sculpting sent to the engine at once, s (frames that waited for it are added up) */
+const MAX_SCULPT_DT = 0.1;
+/** undo steps kept: each shares every brick of the clay that did not change since */
 const UNDO_STEPS = 40;
 /** with the wheel stopped, an arrow key turns the form this far, radians */
 const JOG = Math.PI / 12;
@@ -68,21 +70,29 @@ const TUNING_KEY = 'squlpture.tuning';
 export class App {
   printer: PrinterProfile = PRINTERS[DEFAULT_PRINTER];
   preset: PresetId = DEFAULT_PRESET;
-  /** the form: free-form clay, edited in place while sculpting */
+  /** the form: free-form clay. The sculpt engine (in a worker) shapes its own copy and sends
+   *  back the bricks that changed, which are put into this one. */
   clay: Clay;
   /** goes up every time the clay changes */
   clayVersion = 0;
-  /** what the display has not caught up with: some samples, or everything */
-  private clayDirty: SampleBox | 'all' | null = 'all';
-  private lastMeshMs = 0;
+  private readonly sculptor: SculptClient;
+  /** time not yet sent to the engine (it was busy), s */
+  private pendingDt = 0;
+  /** the engine remembers contacts or has a squash open: it needs frames even without contacts */
+  private engineActive = false;
+  /** each contact's state and whether it shaped the clay, from the engine's latest step */
+  private touchStates = new Map<string, ContactState>();
+  private touchActing = new Set<string>();
   /** size of the form, mm, for framing */
   private extent = { height: 70, radius: 40 };
   /** reduced motion (SPEC.md 8): slower idle spin, no decorative motion */
   reducedMotion = resolveReducedMotion(readJson('squlpture.reducedMotion'), matchMedia('(prefers-reduced-motion: reduce)').matches);
   spin: Spin;
 
-  /** mouse fallback: one contact while a button is down */
-  private drag: { kind: ToolKind; point: Vec2; pointerId: number } | null = null;
+  /** mouse fallback: one contact while a button is down. Each drag is its own contact (`id`),
+   *  so it is classified from where it starts. */
+  private drag: { id: string; kind: ToolKind; point: Vec2; pointerId: number } | null = null;
+  private drags = 0;
   private hover: Vec2 | null = null;
 
   readonly history = new History<Model>(modelsEqual, UNDO_STEPS);
@@ -137,8 +147,6 @@ export class App {
   readonly handControl = new HandControl();
   /** the contacts of both hands, rebuilt each tracking frame */
   private contacts: ClayContact[] = [];
-  /** each contact's history: one first seen inside the clay is ignored until it has been outside */
-  private readonly touchMemory: ClayMemory = new Map();
   /** the spin angle at the previous frame, so a touch sweeps the arc the clay turned through */
   private prevAngle = 0;
   /** a touch session is one undo step: open from the first change until 400 ms without one */
@@ -195,6 +203,9 @@ export class App {
     }
     this.clay = saved?.clay ?? presetClay(this.preset, this.printer.minOpeningMm);
     this.strokes = saved?.strokes ?? [];
+    this.sculptor = new SculptClient(r => this.onSculpt(r), new URLSearchParams(location.search).get('sculpt') === 'main');
+    this.sculptor.onFallBack = () => this.sculptor.load(this.clay, this.overhangDeg);
+    this.sculptor.load(this.clay, this.overhangDeg);
     this.refreshExtent();
     this.spin = newSpin(idleRpm(this.reducedMotion, this.tuning.spinRpm));
     this.bindSpin();
@@ -259,8 +270,13 @@ export class App {
     if (m.clay !== this.clay) {
       const same = claysEqual(m.clay, this.clay);
       this.clay = m.clay;
-      this.touchMemory.clear();
-      if (!same) { this.clayDirty = 'all'; this.refreshExtent(); this.stage.reframe(); }
+      // the engine starts over from this clay; results of steps sent before now are dropped
+      this.sculptor.load(this.clay, this.overhangDeg);
+      this.touchStates.clear();
+      this.touchActing.clear();
+      this.engineActive = false;
+      this.stage.setSquash(null);
+      if (!same) { this.refreshExtent(); this.stage.reframe(); }
     }
     this.setStrokes(m.strokes);
   }
@@ -405,7 +421,7 @@ export class App {
       const f = file.files?.[0];
       file.value = ''; // so the same file can be opened again
       if (!f) return;
-      const error = f.size > 2_000_000 ? 'This file is not a squlpture project.' : this.openProject(await f.text());
+      const error = f.size > 30_000_000 ? 'This file is not a squlpture project.' : this.openProject(await f.text());
       status.textContent = error || `Opened ${f.name}`;
       if (error) this.flash(error, 5000);
     });
@@ -439,7 +455,7 @@ export class App {
 
   setShowOverhangs(on: boolean): void {
     this.showOverhangs = on;
-    this.clayDirty = 'all';
+    this.sculptor.remesh(this.overhangDeg);
     try { localStorage.setItem('squlpture.overhangs', JSON.stringify(on)); } catch { /* not remembered */ }
   }
 
@@ -517,15 +533,34 @@ export class App {
     this.flash('Switched to a simpler material to keep motion smooth.', 6000);
   }
 
-  /** Some samples of the clay changed in place. */
-  private clayEdited(box: SampleBox): void {
-    const d = this.clayDirty;
-    if (d === null) this.clayDirty = { ...box };
-    else if (d !== 'all') {
-      d.i0 = Math.min(d.i0, box.i0); d.j0 = Math.min(d.j0, box.j0); d.k0 = Math.min(d.k0, box.k0);
-      d.i1 = Math.max(d.i1, box.i1); d.j1 = Math.max(d.j1, box.j1); d.k1 = Math.max(d.k1, box.k1);
+  /** the overhang tint's limit, degrees, or null while the tint is off */
+  private get overhangDeg(): number | null {
+    return this.showOverhangs ? this.printer.overhangDeg : null;
+  }
+
+  /** A result from the sculpt engine: the bricks a step changed go into this copy of the clay
+   *  (the first change of a touch session takes the undo snapshot first), and the display
+   *  blocks it rebuilt go to the stage. */
+  private onSculpt(r: EngineResult): void {
+    const t0 = performance.now();
+    if (r.kind === 'frame') {
+      this.touchStates = new Map(r.states);
+      this.touchActing = new Set(r.acting);
+      this.engineActive = r.active;
+      this.perf.add('sculpt', r.sculptMs);
+      if (r.changed && r.patch) {
+        if (!this.touchOpen) { this.history.begin(this.model(true)); this.touchOpen = true; }
+        applyPatch(this.clay, r.patch);
+        this.lastTouchMs = t0;
+        this.afterClayChange();
+      }
+      this.stage.setSquash(r.squash);
     }
-    this.afterClayChange();
+    if (r.chunks.length || r.full) {
+      this.perf.add('remesh', r.meshMs);
+      this.stage.setChunks(r.chunks, r.full);
+    }
+    this.perf.add('apply', performance.now() - t0);
   }
 
   private afterClayChange(): void {
@@ -550,7 +585,7 @@ export class App {
     this.printer = PRINTERS[id];
     this.lookPanel.sync();
     this.refreshStrokeStatus(); // the minimum thickness changed
-    if (this.showOverhangs) this.clayDirty = 'all';
+    if (this.showOverhangs) this.sculptor.remesh(this.overhangDeg);
     this.exportPanel.markDirty();
     this.scheduleAutosave();
   }
@@ -655,8 +690,7 @@ export class App {
       e.preventDefault();
       this.endTouch(); // the mouse takes over from the hands, as its own undo step
       canvas.setPointerCapture(e.pointerId);
-      this.touchMemory.delete('mouse'); // each drag is classified from where it starts
-      this.drag = { kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : 'push', point: p, pointerId: e.pointerId };
+      this.drag = { id: `mouse-${++this.drags}`, kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : 'push', point: p, pointerId: e.pointerId };
       this.hover = p;
       if (this.drawMode && !this.stroke) this.beginStroke('mouse'); // a drag is a stroke
     });
@@ -869,29 +903,30 @@ export class App {
   }
 
   /** One frame of sculpting: everything that touches the clay shapes it, hands or mouse, with
-   *  the wheel spinning (a ring) or stopped (one spot). A touch session is one undo step. */
-  private updateTouch(dt: number, now: number): SculptFrame {
+   *  the wheel spinning (a ring) or stopped (one spot). The engine does the work off the main
+   *  thread; while it is busy with a step, the time waits and goes into the next one. A touch
+   *  session is one undo step. */
+  private updateTouch(dt: number, now: number): void {
     const contacts: ClayContact[] =
       this.drawMode ? [] // draw mode sketches instead
-      : this.drag ? [{ id: 'mouse', kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y }]
+      : this.drag ? [{ id: this.drag.id, kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y }]
       : this.contacts;
-    const t = this.tuning;
-    const t0 = performance.now();
-    const frame = sculpt(this.clay, contacts, this.touchMemory, {
-      dt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle,
-      params: { strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth },
-      // the undo snapshot: the clay as it was before this session's first change
-      beforeChange: () => { if (!this.touchOpen) { this.history.begin(this.model(true)); this.touchOpen = true; } },
-    });
-    this.perf.add('sculpt', performance.now() - t0);
-    this.prevAngle = this.spin.angle;
-    if (frame.changed) {
-      this.lastTouchMs = now;
-      this.clayEdited(frame.dirty!);
-    } else if (this.touchOpen && !this.drag && now - this.lastTouchMs > TOUCH_SESSION_MS) {
-      this.endTouch();
+    this.pendingDt = Math.min(MAX_SCULPT_DT, this.pendingDt + dt);
+    if (contacts.length === 0 && !this.engineActive) {
+      // nothing touches and the engine has nothing to finish: no step
+      this.pendingDt = 0;
+      this.prevAngle = this.spin.angle;
+      this.touchStates.clear();
+      this.touchActing.clear();
+    } else {
+      const t = this.tuning;
+      const sent = this.sculptor.frame({
+        contacts, dt: this.pendingDt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle, overhangDeg: this.overhangDeg,
+        params: { strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth },
+      });
+      if (sent) { this.pendingDt = 0; this.prevAngle = this.spin.angle; }
     }
-    return frame;
+    if (this.touchOpen && !this.drag && !this.sculptor.busy && now - this.lastTouchMs > TOUCH_SESSION_MS) this.endTouch();
   }
 
   start(): void {
@@ -930,9 +965,10 @@ export class App {
     this.stage.setSpinAngle(this.spin.angle);
     this.spinOut.textContent = this.spin.paused && Math.abs(rpmOf(this.spin)) < 0.5 ? 'stopped' : `${Math.round(rpmOf(this.spin))} rpm`;
 
-    const frame = this.updateTouch(dt, now);
+    this.updateTouch(dt, now);
+    const frame = { states: this.touchStates, acting: this.touchActing };
     this.actingNow = frame.acting.size > 0;
-    const kindOf = new Map((this.drag ? [{ id: 'mouse', kind: this.drag.kind }] : this.contacts).map(c => [c.id, c.kind]));
+    const kindOf = new Map((this.drag ? [{ id: this.drag.id, kind: this.drag.kind }] : this.contacts).map(c => [c.id, c.kind]));
     const actingKinds = new Set([...frame.acting].map(id => kindOf.get(id)));
     // the camera stays fixed while shaping, so the hand-to-clay mapping is stable
     this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0 || !!this.stroke;
@@ -968,14 +1004,6 @@ export class App {
     this.exportPanel.update();
     this.undoBtn.disabled = !this.history.canUndo;
     this.redoBtn.disabled = !this.history.canRedo;
-    // rebuilding the touched blocks of the display mesh costs a few ms: do it about 30 times a second
-    if (this.clayDirty && (this.clayDirty === 'all' || now - this.lastMeshMs >= MESH_EVERY_MS)) {
-      const t0 = performance.now();
-      this.stage.setClay(this.clay, this.clayDirty === 'all' ? null : this.clayDirty, this.showOverhangs ? this.printer.overhangDeg : null);
-      this.perf.add('remesh', performance.now() - t0);
-      this.clayDirty = null;
-      this.lastMeshMs = now;
-    }
   }
 }
 

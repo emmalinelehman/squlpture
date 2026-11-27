@@ -125,7 +125,15 @@ export type SculptFrame = {
   acting: Set<string>;
   /** clay removed (+) or added (-) this frame, mm^3 */
   removedMm3: number;
+  /** a squash in progress: the form as it should be shown, scaled about the axis and the bed
+   *  (the clay itself is resampled once, when the hands let go). null otherwise. */
+  squash: SquashScale | null;
+  /** a squash ended this frame and the whole clay was resampled by this much */
+  baked: SquashScale | null;
 };
+
+/** A squash as a scaling of the form: `y` along the axis from the bed, `xz` out from the axis. */
+export type SquashScale = { y: number; xz: number };
 
 export type SculptOptions = {
   dt: number;
@@ -141,7 +149,7 @@ export type SculptOptions = {
 /** One frame of sculpting. Changes `clay` in place. */
 export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory, opts: SculptOptions): SculptFrame {
   const { dt, nowMs, angle, params } = opts;
-  const frame: SculptFrame = { changed: false, dirty: null, bricks: [], states: new Map(), acting: new Set(), removedMm3: 0 };
+  const frame: SculptFrame = { changed: false, dirty: null, bricks: [], states: new Map(), acting: new Set(), removedMm3: 0, squash: null, baked: null };
   // the tools work on the dense copy; what they change goes back into the bricks at the end
   const clay = denseView(target);
   const ed = new Editor(clay, frame, opts.beforeChange);
@@ -649,9 +657,9 @@ class Editor {
       dispR[o] = dispY[o] = dispS[o] = 0;
       if (v < 16 || v > 239 || movedJ[q] < 2) continue;
       const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
-      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz);
-      if (slope >= ISO) continue;
-      this.set(movedI[q], movedJ[q], movedK[q], Math.round(ISO + (v - ISO) * Math.min(1.5, ISO / Math.max(slope, 1))));
+      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz), G = cleanSlope(v);
+      if (slope >= G) continue;
+      this.set(movedI[q], movedJ[q], movedK[q], Math.round(ISO + (v - ISO) * Math.min(1.5, G / Math.max(slope, 1))));
     }
   }
 
@@ -753,14 +761,13 @@ class Editor {
     const sy = this.sy, sz = this.sz;
     const [i0, i1, j0, j1, k0, k1] = this.box(x, y, z, r);
     const src = this.snapshot(i0, i1, j0, j1, k0, k1, 1);
-    // a clean ramp rises ISO per cell; anything shallower is blur from moving the clay, which
-    // would smear a wall two cells thick away within a few frames of a deep press
-    const G = ISO;
+    // anything shallower than a clean ramp is blur from moving the clay, which would smear a
+    // wall two cells thick away within a few frames of a deep press
     for (let k = k0; k <= k1; k++) for (let j = Math.max(2, j0); j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const o = i + sy * j + sz * k, v = src[o];
       if (v < 16 || v > 239) continue;
       const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
-      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz);
+      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz), G = cleanSlope(v);
       if (slope >= G) continue;
       const f = Math.min(1.5, G / Math.max(slope, 1));
       this.set(i, j, k, Math.round(ISO + (v - ISO) * f));
@@ -793,6 +800,14 @@ class Editor {
     const e = src[o + sz] * (1 - u) + src[o + sz + 1] * u, f = src[o + sz + sy] * (1 - u) + src[o + sz + sy + 1] * u;
     return (a * (1 - v) + b * v) * (1 - w) + (e * (1 - v) + f * v) * w;
   }
+}
+
+/** The slope a clean ramp has at a sample of density v, measured as the tools measure it
+ *  (half the difference of the neighbors one cell either way): the ramp rises ISO per cell
+ *  but ends at 0 and 255, so the measure is less than ISO away from the surface. Steepening
+ *  past this would square the ramp off, and the surface would show the grid as steps. */
+function cleanSlope(v: number): number {
+  return (ISO + Math.min(v, 255 - v)) / 2;
 }
 
 function smooth01(t: number): number {

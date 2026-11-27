@@ -5,8 +5,8 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { AirStroke, Clay, SampleBox } from '../geometry';
-import { CHUNK_CELLS, buildChunkGeometry } from './clayGeometry';
+import type { AirStroke, ChunkMesh, SquashScale } from '../geometry';
+import { chunkGeometry } from './clayGeometry';
 import { HandOverlay } from './handOverlay';
 import { DEFAULT_LOOK, makeMaterial, type Look } from './materials';
 import { buildStrokeGeometry, paintStroke } from './strokeGeometry';
@@ -156,37 +156,43 @@ export class Stage {
     return this.renderer.domElement;
   }
 
-  /** Show the clay. With `dirty` (the samples a touch changed) only the blocks around them
-   *  are rebuilt; without it, everything. With `overhangDeg`, surfaces that overhang by more
-   *  than that many degrees are tinted red. */
-  setClay(clay: Clay, dirty: SampleBox | null = null, overhangDeg: number | null = null): void {
-    const C = CHUNK_CELLS;
-    const cx = Math.ceil((clay.nx - 1) / C), cy = Math.ceil((clay.ny - 1) / C), cz = Math.ceil((clay.nz - 1) / C);
-    // a sample belongs to the cells on both sides of it, and normals read one more sample out
-    const lo = (v: number) => Math.max(0, Math.floor((v - 3) / C));
-    const hi = (v: number, n: number) => Math.min(n - 1, Math.floor((v + 2) / C));
-    const [a0, a1, b0, b1, c0, c1] = dirty
-      ? [lo(dirty.i0), hi(dirty.i1, cx), lo(dirty.j0), hi(dirty.j1, cy), lo(dirty.k0), hi(dirty.k1, cz)]
-      : [0, cx - 1, 0, cy - 1, 0, cz - 1];
-    for (let c = c0; c <= c1; c++) for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
-      const key = a + cx * (b + cy * c);
-      const geo = buildChunkGeometry(clay, a, b, c, overhangDeg);
-      const chunk = this.chunks.get(key);
-      if (!geo) { if (chunk) chunk.mesh.visible = chunk.depth.visible = false; continue; }
+  /** Show blocks of the clay's surface as the sculpt engine rebuilt them. With `full`, the
+   *  list is the whole surface: every block not in it is removed. */
+  setChunks(list: ChunkMesh[], full: boolean): void {
+    const listed = new Set<number>();
+    for (const m of list) {
+      listed.add(m.key);
+      const chunk = this.chunks.get(m.key);
+      if (m.indices.length === 0) {
+        if (chunk) { this.form.remove(chunk.mesh, chunk.depth); chunk.mesh.geometry.dispose(); this.chunks.delete(m.key); }
+        continue;
+      }
+      const geo = chunkGeometry(m);
       if (chunk) {
         chunk.mesh.geometry.dispose();
         chunk.mesh.geometry = chunk.depth.geometry = geo;
-        chunk.mesh.visible = true;
-        chunk.depth.visible = this.material.transparent;
       } else {
         const mesh = new THREE.Mesh(geo, this.material);
         const depth = new THREE.Mesh(geo, this.depthMat);
         depth.renderOrder = -1;
         depth.visible = this.material.transparent;
-        this.chunks.set(key, { mesh, depth });
+        this.chunks.set(m.key, { mesh, depth });
         this.form.add(depth, mesh);
       }
     }
+    if (!full) return;
+    for (const [key, chunk] of this.chunks) {
+      if (listed.has(key)) continue;
+      this.form.remove(chunk.mesh, chunk.depth);
+      chunk.mesh.geometry.dispose();
+      this.chunks.delete(key);
+    }
+  }
+
+  /** A squash in progress: show the form (and its strokes) scaled about the axis and the bed.
+   *  null: as it is. */
+  setSquash(s: SquashScale | null): void {
+    this.form.scale.set(SCENE_SCALE * (s?.xz ?? 1), SCENE_SCALE * (s?.y ?? 1), SCENE_SCALE * (s?.xz ?? 1));
   }
 
   /** Frame a form of this size (mm). Takes effect gradually, and not while framingLocked. */

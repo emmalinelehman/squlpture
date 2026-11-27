@@ -192,10 +192,10 @@ export class PerfRecorder {
     this.log?.add(phase, ms);
   }
 
-  /** The whole of update() took `totalMs`: what sculpting and remeshing didn't take is "everything else". */
+  /** The whole of update() took `totalMs` on the main thread (sculpting and remeshing run in
+   *  the sculpt worker and are listed apart). */
   endUpdate(totalMs: number): void {
-    const log = this.log;
-    if (log) log.add('update', Math.max(0, totalMs - log.frameSum('sculpt') - log.frameSum('remesh')));
+    this.log?.add('update', totalMs);
   }
 
   beforeRender(): void {

@@ -16,9 +16,10 @@ export function summarize(xs: readonly number[]): Summary {
 /** Per-frame phases, in report order. Each is summed over a frame, then recorded once for
  *  every frame in which it ran. */
 export const FRAME_PHASES = [
-  ['sculpt', 'sculpt'],
-  ['remesh', 'remesh (clay display mesh)'],
-  ['update', 'update, everything else'],
+  ['sculpt', 'sculpt (worker)'],
+  ['remesh', 'remesh, clay display (worker)'],
+  ['apply', 'sculpt results into the scene'],
+  ['update', 'update (main thread)'],
   ['uploadVideo', 'GPU upload: camera texture'],
   ['uploadBuffers', 'GPU upload: buffers'],
   ['upload', 'GPU upload: other textures'],

@@ -2,10 +2,11 @@
 // into one solid (geometry/solid.ts), the watertight check and the STL bytes. Always rebuilt
 // from the clay and the stroke data, never from the display mesh.
 
-import { exportFileName, solidMesh, toBinarySTL, watertightCheck, type AirStroke, type Check, type Clay } from '../geometry';
+import { clayFromBlob, emptyClay, exportFileName, solidMesh, toBinarySTL, watertightCheck, type AirStroke, type Check, type ClayBlob } from '../geometry';
 
 /** `strokes`: only the strokes that print. */
-export type ExportRequest = { id: number; clay: Clay; strokes: AirStroke[]; wantSTL: boolean; time: number };
+/** `clay`: as plain buffers (clayToBlob). */
+export type ExportRequest = { id: number; clay: ClayBlob; strokes: AirStroke[]; wantSTL: boolean; time: number };
 export type ExportResponse = { id: number; check: Check; stl: ArrayBuffer | null; fileName: string };
 
 // minimal worker scope type (adding lib "webworker" would clash with the DOM types app-wide)
@@ -15,7 +16,8 @@ const ctx = self as unknown as {
 };
 
 ctx.onmessage = e => {
-  const { id, clay, strokes, wantSTL, time } = e.data;
+  const { id, strokes, wantSTL, time } = e.data;
+  const clay = clayFromBlob(e.data.clay) ?? emptyClay();
   const mesh = solidMesh(clay, strokes);
   const check: Check = mesh.indices.length === 0
     ? { id: 'watertight', label: 'Watertight', status: 'fail', detail: 'There is no clay left to print' }

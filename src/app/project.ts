@@ -7,9 +7,10 @@ import {
 } from '../geometry';
 import { validLook, type Look } from '../render/looks';
 
-/** 3: clay and air strokes. 2: free-form clay, no strokes. 1: a round shape (one radius per
+/** 4: the clay as bricks on a 1 mm grid. 3: clay (every sample of a 2 mm grid, resampled on
+ *  open) and air strokes. 2: free-form clay, no strokes. 1: a round shape (one radius per
  *  height), still opened by converting it. */
-export const PROJECT_VERSION = 3;
+export const PROJECT_VERSION = 4;
 export const PROJECT_EXT = 'squlpture.json';
 
 export type Project = { clay: Clay; strokes: AirStroke[]; printer: PrinterId; preset: PresetId; look: Look };

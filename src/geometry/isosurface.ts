@@ -16,13 +16,49 @@ const CX = [0, 1, 0, 1, 0, 1, 0, 1], CY = [0, 0, 1, 1, 0, 0, 1, 1], CZ = [0, 0, 
  *  order of the axes. */
 const TETS = [0, 1, 3, 7, 0, 1, 5, 7, 0, 2, 3, 7, 0, 2, 6, 7, 0, 4, 5, 7, 0, 4, 6, 7];
 
+/** The triangles of every case of every tetrahedron, worked out once. A case is which of the
+ *  tetrahedron's four corners are clay (bit q for its q-th corner). CASE_AT[t * 16 + case]
+ *  points into CASES at: the number of triangles, then six corners per triangle, the two ends
+ *  (lower corner first) of each of the three cell edges its vertices sit on, in winding order.
+ *  Winding: the normal points from the clay toward the air. Which way that is depends only on
+ *  the case, not on where along the edges the vertices are, so it is decided here with the
+ *  vertices at the middle of their edges. */
+const CASE_AT = new Int16Array(6 * 16);
+const CASES = (() => {
+  const out: number[] = [];
+  const mid = (a: number, b: number) => [(CX[a] + CX[b]) / 2, (CY[a] + CY[b]) / 2, (CZ[a] + CZ[b]) / 2];
+  const tri = (e: [number, number][], inC: number, outC: number): void => {
+    const [A, B, C] = e.map(([a, b]) => mid(a, b));
+    const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const dot = (u[1] * v[2] - u[2] * v[1]) * (CX[outC] - CX[inC]) + (u[2] * v[0] - u[0] * v[2]) * (CY[outC] - CY[inC]) + (u[0] * v[1] - u[1] * v[0]) * (CZ[outC] - CZ[inC]);
+    for (const [a, b] of dot >= 0 ? e : [e[0], e[2], e[1]]) out.push(Math.min(a, b), Math.max(a, b));
+  };
+  for (let t = 0; t < 6; t++) for (let m = 0; m < 16; m++) {
+    CASE_AT[t * 16 + m] = out.length;
+    const ins: number[] = [], outs: number[] = [];
+    for (let q = 0; q < 4; q++) (m >> q & 1 ? ins : outs).push(TETS[t * 4 + q]);
+    const count = out.length;
+    out.push(0);
+    if (ins.length === 1) tri([[ins[0], outs[0]], [ins[0], outs[1]], [ins[0], outs[2]]], ins[0], outs[0]);
+    else if (ins.length === 3) tri([[outs[0], ins[0]], [outs[0], ins[1]], [outs[0], ins[2]]], ins[0], outs[0]);
+    else if (ins.length === 2) {
+      // two in, two out: a quad around the four crossing edges
+      const a: [number, number] = [ins[0], outs[0]], b: [number, number] = [ins[0], outs[1]], c: [number, number] = [ins[1], outs[1]], d: [number, number] = [ins[1], outs[0]];
+      tri([a, b, c], ins[0], outs[0]);
+      tri([a, c, d], ins[0], outs[0]);
+    }
+    out[count] = (out.length - count - 1) / 6;
+  }
+  return Int8Array.from(out);
+})();
+
 export type SurfaceMesh = {
   /** x, y, z per vertex, mm, Y-up */
   positions: Float64Array;
   /** three vertex indices per triangle, counter-clockwise seen from outside */
   indices: Uint32Array;
   /** unit normals per vertex (smooth shading); only when asked for. They come from the
-   *  gradient of the density blurred over about 2 cells, not from the triangles, so the
+   *  gradient of the density smoothed over its neighbors, not from the triangles, so the
    *  surface shades as one smooth skin and neighboring blocks meet without a seam. */
   normals?: Float32Array;
 };
@@ -34,9 +70,7 @@ const EMPTY: SurfaceMesh = { positions: new Float64Array(0), indices: new Uint32
 // Work buffers, reused between calls and grown as needed.
 let slotsLo = new Int32Array(0), slotsHi = new Int32Array(0);
 let P = new Float64Array(3 * 4096), N = new Float32Array(3 * 4096), I = new Uint32Array(3 * 8192);
-let blurA = new Float32Array(0), blurB = new Float32Array(0);
-/** samples read beyond the box for the normals: 2 for the blur, 1 for the gradient */
-const PAD = 3;
+let gradOf = new Float32Array(0), gradStamp = new Uint32Array(0), gradCall = 0;
 
 /** The state of the bricks that hold samples i0..i1 and so on: 'air', 'solid' or 'mixed'. */
 function bricksState(clay: Clay, i0: number, i1: number, j0: number, j1: number, k0: number, k1: number): 'air' | 'solid' | 'mixed' {
@@ -87,43 +121,46 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
   if (slotsLo.length < layer) { slotsLo = new Int32Array(layer); slotsHi = new Int32Array(layer); }
   slotsLo.fill(-1, 0, layer);
   slotsHi.fill(-1, 0, layer);
-  const val = [0, 0, 0, 0, 0, 0, 0, 0];
+  const val = new Float64Array(8);
   let nv = 0, ni = 0; // vertices and indices so far
   let ci = 0, cj = 0, ck = 0; // the cell being meshed
 
-  // the density blurred (binomial, 2 samples each way, per axis) over the box and PAD around it
-  const W = bw + 2 * PAD, H = bh + 2 * PAD, Dp = k1 - k0 + 1 + 2 * PAD, WH = W * H;
-  if (wantNormals) {
-    const size = W * H * Dp;
-    if (blurA.length < size) { blurA = new Float32Array(size); blurB = new Float32Array(size); }
-    blurA.fill(0, 0, size);
-    // copy the samples in (air outside the grid)
-    const ia = Math.max(0, i0 - PAD), ib = Math.min(nx - 1, i1 + PAD);
-    for (let k = Math.max(0, k0 - PAD); k <= Math.min(nz - 1, k1 + PAD); k++) for (let j = Math.max(0, j0 - PAD); j <= Math.min(ny - 1, j1 + PAD); j++) {
-      const src = ia + sy * j + sz * k, dst = (ia - i0 + PAD) + W * (j - j0 + PAD) + WH * (k - k0 + PAD);
-      for (let q = 0; q <= ib - ia; q++) blurA[dst + q] = D[src + q];
-    }
-    const pass = (from: Float32Array, to: Float32Array, step: number): void => {
-      for (let o = 2 * step; o < size - 2 * step; o++) to[o] = from[o - 2 * step] + 4 * from[o - step] + 6 * from[o] + 4 * from[o + step] + from[o + 2 * step];
-    };
-    pass(blurA, blurB, 1);
-    pass(blurB, blurA, W);
-    pass(blurA, blurB, WH);
-  }
-  const G = blurB;
-
-  /** minus the gradient of the blurred density at a sample (it points out of the clay), into g */
+  // Normals: minus the gradient of the density, smoothed across the surface (a Sobel
+  // kernel: the difference along each axis, weighted 1-2-1 over the 3 x 3 samples across
+  // it). Kept per sample for the call, since each sample is an end of up to 14 edges.
+  const bd = k1 - k0 + 1, cache = wantNormals ? bw * bh * bd : 0;
+  if (gradOf.length < cache * 3) { gradOf = new Float32Array(cache * 3); gradStamp = new Uint32Array(cache); }
+  const stamp = ++gradCall;
   const g = [0, 0, 0];
   const gradient = (i: number, j: number, k: number): void => {
-    const o = (i - i0 + PAD) + W * (j - j0 + PAD) + WH * (k - k0 + PAD);
-    g[0] = G[o - 1] - G[o + 1];
-    g[1] = G[o - W] - G[o + W];
-    g[2] = G[o - WH] - G[o + WH];
+    const c = (i - i0) + bw * ((j - j0) + bh * (k - k0));
+    if (gradStamp[c] === stamp) { g[0] = gradOf[c * 3]; g[1] = gradOf[c * 3 + 1]; g[2] = gradOf[c * 3 + 2]; return; }
+    let gx = 0, gy = 0, gz = 0;
+    if (i > 0 && j > 0 && k > 0 && i < nx - 1 && j < ny - 1 && k < nz - 1) {
+      const o = i + sy * j + sz * k;
+      for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) {
+        const w = (2 - (p < 0 ? -p : p)) * (2 - (q < 0 ? -q : q));
+        const ox = o + p * sy + q * sz, oy = o + p + q * sz, oz = o + p + q * sy;
+        gx += w * (D[ox - 1] - D[ox + 1]);
+        gy += w * (D[oy - sy] - D[oy + sy]);
+        gz += w * (D[oz - sz] - D[oz + sz]);
+      }
+    } else {
+      // on the edge of the grid (always air): read with care
+      const at = (a: number, b: number, c2: number) => (a < 0 || b < 0 || c2 < 0 || a >= nx || b >= ny || c2 >= nz ? 0 : D[a + sy * b + sz * c2]);
+      for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) {
+        const w = (2 - Math.abs(p)) * (2 - Math.abs(q));
+        gx += w * (at(i - 1, j + p, k + q) - at(i + 1, j + p, k + q));
+        gy += w * (at(i + p, j - 1, k + q) - at(i + p, j + 1, k + q));
+        gz += w * (at(i + p, j + q, k - 1) - at(i + p, j + q, k + 1));
+      }
+    }
+    gradStamp[c] = stamp;
+    gradOf[c * 3] = g[0] = gx; gradOf[c * 3 + 1] = g[1] = gy; gradOf[c * 3 + 2] = g[2] = gz;
   };
 
-  /** the vertex on the edge between two corners of the current cell */
-  const vertex = (p: number, q: number): number => {
-    const a = p < q ? p : q, b = p < q ? q : p; // every edge of the split runs from a lower corner to a higher one
+  /** the vertex on the edge between two corners (a < b) of the current cell */
+  const vertex = (a: number, b: number): number => {
     const dx = CX[b] - CX[a], dy = CY[b] - CY[a], dz = CZ[b] - CZ[a];
     const li = ci + CX[a], lj = cj + CY[a], lk = ck + CZ[a];
     const slots = lk === ck ? slotsLo : slotsHi;
@@ -148,52 +185,40 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
     return v;
   };
 
-  /** a triangle wound so its normal points from the clay (corner `inC`) toward the air (`outC`) */
-  const tri = (a: number, b: number, c: number, inC: number, outC: number): void => {
-    const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
-    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az;
-    const vx = P[c * 3] - ax, vy = P[c * 3 + 1] - ay, vz = P[c * 3 + 2] - az;
-    const dot = (uy * vz - uz * vy) * (CX[outC] - CX[inC]) + (uz * vx - ux * vz) * (CY[outC] - CY[inC]) + (ux * vy - uy * vx) * (CZ[outC] - CZ[inC]);
-    I[ni] = a;
-    if (dot >= 0) { I[ni + 1] = b; I[ni + 2] = c; } else { I[ni + 1] = c; I[ni + 2] = b; }
-    ni += 3;
-  };
-
   const o1 = off[1], o2 = off[2], o3 = off[3], o4 = off[4], o5 = off[5], o6 = off[6], o7 = off[7];
-  const ins = [0, 0, 0, 0], outs = [0, 0, 0, 0];
   for (let k = k0; k < k1; k++) {
     if (k > k0) { const t = slotsLo; slotsLo = slotsHi; slotsHi = t; slotsHi.fill(-1, 0, layer); }
     for (let j = j0; j < j1; j++) {
-    let base = i0 + sy * j + sz * k;
-    for (let i = i0; i < i1; i++, base++) {
-      // most cells are all air or all clay: tell with as little work as possible
-      const in0 = D[base] > ISO;
-      if (in0 === D[base + o7] > ISO && in0 === D[base + o1] > ISO && in0 === D[base + o2] > ISO && in0 === D[base + o3] > ISO
-        && in0 === D[base + o4] > ISO && in0 === D[base + o5] > ISO && in0 === D[base + o6] > ISO) continue;
-      // room for this cell: at most 19 new vertices and 12 triangles
-      if (nv * 3 + 60 > P.length) { P = grow(P); N = grow(N); }
-      if (ni + 36 > I.length) I = grow(I);
-      ci = i; cj = j; ck = k;
-      for (let c = 0; c < 8; c++) val[c] = D[base + off[c]];
-      for (let t = 0; t < 24; t += 4) {
-        let nIn = 0, nOut = 0;
-        for (let q = 0; q < 4; q++) {
-          const c = TETS[t + q];
-          if (val[c] > ISO) ins[nIn++] = c; else outs[nOut++] = c;
+      let base = i0 + sy * j + sz * k;
+      for (let i = i0; i < i1; i++, base++) {
+        // most cells are all air or all clay: tell with as little work as possible
+        const v0 = D[base], v7 = D[base + o7];
+        const in0 = v0 > ISO;
+        if (in0 === v7 > ISO && in0 === D[base + o1] > ISO && in0 === D[base + o2] > ISO && in0 === D[base + o3] > ISO
+          && in0 === D[base + o4] > ISO && in0 === D[base + o5] > ISO && in0 === D[base + o6] > ISO) continue;
+        // room for this cell: at most 19 new vertices and 12 triangles
+        if (nv * 3 + 60 > P.length) { P = grow(P); N = grow(N); }
+        if (ni + 36 > I.length) I = grow(I);
+        ci = i; cj = j; ck = k;
+        let mask = 0;
+        for (let c = 0; c < 8; c++) {
+          const v = D[base + off[c]];
+          val[c] = v;
+          if (v > ISO) mask |= 1 << c;
         }
-        if (nIn === 0 || nIn === 4) continue;
-        if (nIn === 1) {
-          tri(vertex(ins[0], outs[0]), vertex(ins[0], outs[1]), vertex(ins[0], outs[2]), ins[0], outs[0]);
-        } else if (nIn === 3) {
-          tri(vertex(outs[0], ins[0]), vertex(outs[0], ins[1]), vertex(outs[0], ins[2]), ins[0], outs[0]);
-        } else {
-          // two in, two out: a quad around the four crossing edges
-          const a = vertex(ins[0], outs[0]), b = vertex(ins[0], outs[1]), c = vertex(ins[1], outs[1]), d = vertex(ins[1], outs[0]);
-          tri(a, b, c, ins[0], outs[0]);
-          tri(a, c, d, ins[0], outs[0]);
+        for (let t = 0; t < 6; t++) {
+          const q = t * 4;
+          const m = ((mask >> TETS[q]) & 1) | (((mask >> TETS[q + 1]) & 1) << 1) | (((mask >> TETS[q + 2]) & 1) << 2) | (((mask >> TETS[q + 3]) & 1) << 3);
+          if (m === 0 || m === 15) continue;
+          let p = CASE_AT[t * 16 + m];
+          for (let n = CASES[p++]; n > 0; n--, p += 6) {
+            I[ni] = vertex(CASES[p], CASES[p + 1]);
+            I[ni + 1] = vertex(CASES[p + 2], CASES[p + 3]);
+            I[ni + 2] = vertex(CASES[p + 4], CASES[p + 5]);
+            ni += 3;
+          }
         }
       }
-    }
     }
   }
   const mesh: SurfaceMesh = { positions: P.slice(0, nv * 3), indices: I.slice(0, ni) };
