@@ -13,7 +13,7 @@
 // directly or through other strokes that print (checkStrokes). snapStroke bends a loose
 // stroke's nearer end onto the nearest surface.
 
-import { ISO, densityAt, gridI, gridJ, gridK, sampleX, sampleY, sampleZ, type Clay } from './clay';
+import { ISO, denseView, densityAt, gridI, gridJ, gridK, sampleX, sampleY, sampleZ, type Clay } from './clay';
 
 export type StrokeKind = 'line' | 'ribbon';
 
@@ -365,7 +365,8 @@ export function previewStatus(clay: Clay, printing: AirStroke[], s: AirStroke, m
 /** Where the nearest surface is from a point: the form's, found by searching the clay grid,
  *  or a printing stroke's centerline. `target` is a point just inside that surface (so a
  *  stroke end moved there joins it), `gap` how far the point is from it, mm. */
-function nearestTarget(clay: Clay, printing: AirStroke[], x: number, y: number, z: number, depthMm: number): { target: [number, number, number]; gap: number } | null {
+function nearestTarget(source: Clay, printing: AirStroke[], x: number, y: number, z: number, depthMm: number): { target: [number, number, number]; gap: number } | null {
+  const clay = denseView(source); // a search over many samples
   let best: { target: [number, number, number]; gap: number } | null = null;
   // the form: the nearest clay sample within 100 mm, then the surface on the way to it
   const R = 100, c = clay.cell;

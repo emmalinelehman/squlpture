@@ -16,7 +16,7 @@
 // position, never on its block, so neighboring blocks always agree.
 
 import { strokeBounds, StrokeField, type AirStroke } from './airStroke';
-import { ISO, clayBounds, densityAt, gridI, gridJ, gridK, type Clay } from './clay';
+import { ISO, clayBounds, denseView, densityAt, gridI, gridJ, gridK, type Clay } from './clay';
 import type { Mesh } from './mesh';
 
 /** Corner layout and the six tetrahedra per cell, as in isosurface.ts. */
@@ -37,9 +37,9 @@ export function solidCellMm(strokes: AirStroke[]): number {
 
 /** The union of the clay and the strokes as one closed mesh, mm, Y-up. Empty when there is
  *  nothing. `cellMm`: lattice spacing (solidCellMm by default). */
-export function solidMesh(clay: Clay, strokes: AirStroke[], cellMm = solidCellMm(strokes)): Mesh {
+export function solidMesh(source: Clay, strokes: AirStroke[], cellMm = solidCellMm(strokes)): Mesh {
   const h = cellMm;
-  const box = solidBox(clay, strokes);
+  const box = solidBox(source, strokes);
   if (!box) return { positions: new Float64Array(0), indices: new Uint32Array(0), rowStart: [] };
   // lattice: two cells of air all round; no sample lies on the bed (y = 0)
   const x0 = box.min[0] - 2 * h, z0 = box.min[2] - 2 * h, y0 = -1.5 * h;
@@ -47,6 +47,7 @@ export function solidMesh(clay: Clay, strokes: AirStroke[], cellMm = solidCellMm
   const NY = Math.ceil((box.max[1] + 2 * h - y0) / h) + 1;
   const NZ = Math.ceil((box.max[2] + 2 * h - z0) / h) + 1;
   const field = new StrokeField(strokes, 2 * h, 4);
+  const clay = denseView(source); // read densely: millions of samples
   const cc = clay.cell;
 
   /** the union's field at a lattice sample, never exactly 0 */

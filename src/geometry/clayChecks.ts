@@ -3,7 +3,7 @@
 
 import { strokeVolume, type AirStroke, type StrokeStatus } from './airStroke';
 import type { Check, Report } from './checks';
-import { ISO, clayVolume, type Clay } from './clay';
+import { ISO, clayVolume, getSample, type Clay } from './clay';
 import type { PrinterProfile } from './printers';
 import { solidBox } from './solid';
 
@@ -12,8 +12,7 @@ const fmt = (x: number) => x.toFixed(0);
 /** Area of the form standing on the bed, mm^2. */
 export function baseArea(c: Clay): number {
   let n = 0;
-  const { nx, ny, nz, data } = c;
-  for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) if (data[i + nx * (1 + ny * k)] > ISO) n++;
+  for (let k = 0; k < c.nz; k++) for (let i = 0; i < c.nx; i++) if (getSample(c, i, 1, k) > ISO) n++;
   return n * c.cell ** 2;
 }
 

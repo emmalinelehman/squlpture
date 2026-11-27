@@ -2,15 +2,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLAY_FORGET_MS, PRESETS, PRINTERS, bounds, checkWatertight, clayBounds, clayFromShape, clayMesh, clayVolume, claysEqual, cloneClay,
-  densityAt, emptyClay, insideClay, meshClay, outlineVolume, presetShape, sculpt, shapeOutline, signedVolume,
+  densityAt, emptyClay, insideClay, meshClay, outlineVolume, presetShape, sculpt, shapeOutline, signedVolume, toDense,
   type Clay, type ClayContact, type ClayMemory, type ClayParams, type PresetId,
 } from '../src/geometry';
 
 const P: ClayParams = { strength: 3, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0, smooth: 0 };
 const DT = 1 / 30;
 const printer = PRINTERS.filament;
-const preset = (id: PresetId, mode: 'solid' | 'hollow' = 'solid') =>
-  clayFromShape(presetShape(id, { wallMm: 4, floorMm: 4, mode }), printer.minOpeningMm);
+/** The tool tests run on 2 mm cells, 8 times fewer samples than the app's 1 mm, to stay
+ *  fast; the tools work in mm and cells alike. CLAY_CELL=1 runs them all at the app's size
+ *  (slow), and the last block here always does. */
+const CELL = Number(process.env.CLAY_CELL ?? 2);
+const SLOW = CELL < 2 ? 12 : 1;
+const preset = (id: PresetId, mode: 'solid' | 'hollow' = 'solid', cell = CELL) =>
+  clayFromShape(presetShape(id, { wallMm: 4, floorMm: 4, mode }), printer.minOpeningMm, cell);
 const lump = preset('lump'); // 70 mm tall, about 35 mm radius at mid height
 
 type Frame = ClayContact[];
@@ -47,7 +52,7 @@ function expectSound(clay: Clay) {
 describe('clay grid', () => {
   it.each(Object.keys(PRESETS) as PresetId[])('preset %s becomes clay of the right size, sitting on the bed', id => {
     const shape = presetShape(id, { wallMm: 4, floorMm: 4, mode: 'solid' });
-    const clay = clayFromShape(shape, printer.minOpeningMm);
+    const clay = clayFromShape(shape, printer.minOpeningMm, CELL);
     const mesh = expectSound(clay);
     const b = bounds(mesh.positions);
     expect(b.min[1]).toBeCloseTo(0, 6);
@@ -69,11 +74,14 @@ describe('clay grid', () => {
 
   it('the outermost samples are always air, and stay air while sculpting', () => {
     const r = run(lump, [[c('a', 'grab', 30, 60)], ...Array.from({ length: 80 }, (_, k) => [c('a', 'grab', 30 + k * 2, 60 + k * 3)])]).clay;
-    const { nx, ny, nz, data } = r;
+    const { nx, ny, nz, data } = toDense(r), was = toDense(lump).data;
+    let edge = 0, bed = 0;
     for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-      if (i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) expect(data[i + nx * (j + ny * k)]).toBe(0);
-      else if (j === 0) expect(data[i + nx * (j + ny * k)]).toBe(lump.data[i + nx * (j + ny * k)]); // under the bed: untouched, air
+      if (i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) edge += data[i + nx * (j + ny * k)];
+      else if (j === 0 && data[i + nx * (j + ny * k)] !== was[i + nx * (j + ny * k)]) bed++; // under the bed: untouched, air
     }
+    expect(edge).toBe(0);
+    expect(bed).toBe(0);
     expectSound(r);
   });
 
@@ -82,7 +90,7 @@ describe('clay grid', () => {
     expect(b.min[1]).toBe(0);
     expect(b.max[1]).toBeGreaterThan(68);
     expect(clayBounds(emptyClay())).toBeNull();
-    const part = meshClay(lump, { i0: 0, j0: 0, k0: 0, i1: 40, j1: 20, k1: 40 });
+    const part = meshClay(lump, { i0: 0, j0: 0, k0: 0, i1: 80 / CELL, j1: 40 / CELL, k1: 80 / CELL });
     expect(part.indices.length).toBeGreaterThan(0);
     expect(part.indices.length).toBeLessThan(meshClay(lump).indices.length / 4);
   });
@@ -115,7 +123,7 @@ function runsAt(clay: Clay, deg: number, y: number): [number, number][] {
 const outerR = (clay: Clay, deg: number, y: number) => runsAt(clay, deg, y).at(-1)?.[1] ?? 0;
 /** clay in one connected piece (6-neighbor flood fill over inside samples) */
 function pieces(clay: Clay): number {
-  const { nx, ny, nz, data } = clay, seen = new Uint8Array(data.length);
+  const { nx, ny, nz, data } = toDense(clay), seen = new Uint8Array(data.length);
   let count = 0;
   for (let s = 0; s < data.length; s++) {
     if (data[s] <= 127.5 || seen[s]) continue;
@@ -183,7 +191,7 @@ describe('sculpting: push moves clay, it never deletes it', () => {
     expect(pieces(clay)).toBe(1);
     expect(insideClay(clay, 0, 50, 0)).toBe(false); // still open inside
     expectSound(clay);
-  }, 20_000); // 30 s of throwing, 900 frames
+  }, 20_000 * SLOW); // 30 s of throwing, 900 frames
 
   it.each([10, 20])('a finger pressed through a thin wall leaves the wall bent, not holed or pushed back (strength %s)', strength => {
     const cup = preset('cup', 'hollow');
@@ -195,7 +203,7 @@ describe('sculpting: push moves clay, it never deletes it', () => {
     const runs = runsAt(through, 0, y);
     expect(runs).toHaveLength(1);
     expect(runs[0][1]).toBeLessThan(R0 - 1); // bent in
-    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.4); // not thinned
+    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(1.7 * CELL); // the minimum wall: two cells // not thinned
     expect(pieces(through)).toBe(1);
     expectSound(through);
   });
@@ -403,8 +411,8 @@ describe('sculpting: scoop, grab, palm', () => {
     const { clay } = run(lump, [...path, ...repeat([c('a', 'scoop', 0, 4)], 60)]);
     expect(insideClay(clay, 0, 50, 0)).toBe(false); // dug out
     expect(clayVolume(clay)).toBeLessThan(clayVolume(lump) - 3000); // removed, not pushed aside
-    expect(insideClay(clay, 0, 1.5, 0)).toBe(true); // a floor at least the minimum wall thick
-    expect(insideClay(clay, 0, 3, 0)).toBe(true);
+    expect(insideClay(clay, 0, 0.75 * CELL, 0)).toBe(true); // a floor at least the minimum wall (two cells) thick
+    expect(insideClay(clay, 0, 1.5 * CELL, 0)).toBe(true);
     expect(pieces(clay)).toBe(1);
     expectSound(clay);
   });
@@ -418,7 +426,7 @@ describe('sculpting: scoop, grab, palm', () => {
     const { clay } = run(cup, path, { strength: 10 });
     const runs = runsAt(clay, 0, y);
     expect(runs).toHaveLength(1);
-    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(3.4);
+    expect(runs[0][1] - runs[0][0]).toBeGreaterThan(1.7 * CELL); // the minimum wall: two cells
     expect(pieces(clay)).toBe(1);
   });
 

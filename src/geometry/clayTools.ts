@@ -17,7 +17,7 @@
 // passes build it up. A contact first seen inside the clay, one that is far inside it, or one
 // moving fast (a hand passing in front of the form) does nothing.
 
-import { ISO, densityAt, fixBed, gridI, gridJ, gridK, type Clay } from './clay';
+import { ISO, commitDense, denseView, densityAt, fixBed, gridI, gridJ, gridK, type Clay, type DenseClay, type SampleBox } from './clay';
 
 export type ToolKind = 'push' | 'scoop' | 'grab' | 'palm';
 
@@ -113,13 +113,12 @@ const RIM_REACH_MM = 30;
 const PUSH_DEPTH_MM = 10;
 const PUSH_FADE_MM = 10;
 
-/** Inclusive box of samples that changed. */
-export type SampleBox = { i0: number; j0: number; k0: number; i1: number; j1: number; k1: number };
-
 export type SculptFrame = {
   changed: boolean;
   /** the samples that changed this frame, or null */
   dirty: SampleBox | null;
+  /** the bricks of the clay that changed this frame (indices into clay.bricks) */
+  bricks: number[];
   /** each contact's state after this frame */
   states: Map<string, ContactState>;
   /** ids of the contacts that changed the clay this frame */
@@ -140,9 +139,11 @@ export type SculptOptions = {
 };
 
 /** One frame of sculpting. Changes `clay` in place. */
-export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, opts: SculptOptions): SculptFrame {
+export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory, opts: SculptOptions): SculptFrame {
   const { dt, nowMs, angle, params } = opts;
-  const frame: SculptFrame = { changed: false, dirty: null, states: new Map(), acting: new Set(), removedMm3: 0 };
+  const frame: SculptFrame = { changed: false, dirty: null, bricks: [], states: new Map(), acting: new Set(), removedMm3: 0 };
+  // the tools work on the dense copy; what they change goes back into the bricks at the end
+  const clay = denseView(target);
   const ed = new Editor(clay, frame, opts.beforeChange);
   // shortest way round from the previous angle
   const turn = ((((angle - opts.prevAngle + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
@@ -313,6 +314,7 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
   if (rise.density > 0) ed.raise(rise.yMin, rise.rhoMin, rise.rhoMax, rise.density);
   const d = frame.dirty;
   if (d && d.j0 === 0) fixBed(clay, d.i0 - 1, d.i1 + 1, d.k0 - 1, d.k1 + 1);
+  if (d) frame.bricks = commitDense(target, { i0: d.i0 - 1, j0: d.j0, k0: d.k0 - 1, i1: d.i1 + 1, j1: d.j1, k1: d.k1 + 1 });
   for (const [id, m] of memory) if (nowMs - m.seenMs > CLAY_FORGET_MS) memory.delete(id);
   frame.removedMm3 = (ed.removed / 255) * clay.cell ** 3;
   return frame;
@@ -322,7 +324,7 @@ export function sculpt(clay: Clay, contacts: ClayContact[], memory: ClayMemory, 
 const THIN_WALL_MM = 8;
 
 /** How much clay there is behind a surface point along n, mm, up to `max`. */
-function clayThickness(c: Clay, x: number, y: number, z: number, n: [number, number, number], max: number): number {
+function clayThickness(c: DenseClay, x: number, y: number, z: number, n: [number, number, number], max: number): number {
   const step = c.cell / 2;
   for (let t = step; t <= max; t += step) {
     if (densityAt(c, x + n[0] * t, y + n[1] * t, z + n[2] * t) <= ISO) return t;
@@ -383,7 +385,7 @@ type Probe = {
 };
 
 /** Where the clay is relative to a contact of radius r at (x, y, z), clay frame. */
-function probe(c: Clay, x: number, y: number, z: number, r: number, maxInside: number, fixed?: [number, number, number]): Probe {
+function probe(c: DenseClay, x: number, y: number, z: number, r: number, maxInside: number, fixed?: [number, number, number]): Probe {
   const d0 = densityAt(c, x, y, z);
   if (fixed) return march(c, x, y, z, r, maxInside, fixed, d0);
   // into the clay: the density gradient at about the finger's size
@@ -401,7 +403,7 @@ function probe(c: Clay, x: number, y: number, z: number, r: number, maxInside: n
 }
 
 /** Distance from a contact to the surface along n (into the clay). */
-function march(c: Clay, x: number, y: number, z: number, r: number, maxInside: number, n: [number, number, number], d0: number): Probe {
+function march(c: DenseClay, x: number, y: number, z: number, r: number, maxInside: number, n: [number, number, number], d0: number): Probe {
   const inside = d0 > ISO;
   const step = c.cell / 4;
   const at = (t: number) => densityAt(c, x + n[0] * t, y + n[1] * t, z + n[2] * t);
@@ -444,7 +446,7 @@ class Editor {
   private readonly sy: number;
   private readonly sz: number;
 
-  constructor(private readonly clay: Clay, private readonly frame: SculptFrame, private readonly beforeChange?: () => void) {
+  constructor(private readonly clay: DenseClay, private readonly frame: SculptFrame, private readonly beforeChange?: () => void) {
     this.D = clay.data;
     this.sy = clay.nx;
     this.sz = clay.nx * clay.ny;

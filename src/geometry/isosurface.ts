@@ -6,7 +6,7 @@
 // wound by construction, with no repair step. Vertices are shared through a map keyed by the
 // grid edge they sit on.
 
-import { ISO, type Clay } from './clay';
+import { BRICK, ISO, SOLID_BRICK, denseView, type Clay } from './clay';
 import type { Mesh } from './mesh';
 
 /** Cell corners as (di, dj, dk) = (c & 1, c >> 1 & 1, c >> 2). Corner 0 and corner 7 are the
@@ -21,43 +21,104 @@ export type SurfaceMesh = {
   positions: Float64Array;
   /** three vertex indices per triangle, counter-clockwise seen from outside */
   indices: Uint32Array;
-  /** unit normals per vertex from the density gradient (smooth shading); only when asked for */
+  /** unit normals per vertex (smooth shading); only when asked for. They come from the
+   *  gradient of the density blurred over about 2 cells, not from the triangles, so the
+   *  surface shades as one smooth skin and neighboring blocks meet without a seam. */
   normals?: Float32Array;
 };
 
 export type CellBox = { i0: number; j0: number; k0: number; i1: number; j1: number; k1: number };
 
+const EMPTY: SurfaceMesh = { positions: new Float64Array(0), indices: new Uint32Array(0) };
+
 // Work buffers, reused between calls and grown as needed.
-let edgeVertex = new Int32Array(0);
+let slotsLo = new Int32Array(0), slotsHi = new Int32Array(0);
 let P = new Float64Array(3 * 4096), N = new Float32Array(3 * 4096), I = new Uint32Array(3 * 8192);
+let blurA = new Float32Array(0), blurB = new Float32Array(0);
+/** samples read beyond the box for the normals: 2 for the blur, 1 for the gradient */
+const PAD = 3;
+
+/** The state of the bricks that hold samples i0..i1 and so on: 'air', 'solid' or 'mixed'. */
+function bricksState(clay: Clay, i0: number, i1: number, j0: number, j1: number, k0: number, k1: number): 'air' | 'solid' | 'mixed' {
+  let air = false, solid = false;
+  for (let c = k0 >> 3; c <= Math.min(clay.bz - 1, k1 >> 3); c++) for (let b = j0 >> 3; b <= Math.min(clay.by - 1, j1 >> 3); b++) {
+    for (let a = i0 >> 3; a <= Math.min(clay.bx - 1, i1 >> 3); a++) {
+      const br = clay.bricks[a + clay.bx * (b + clay.by * c)];
+      if (!br) air = true; else if (br === SOLID_BRICK) solid = true; else return 'mixed';
+      if (air && solid) return 'mixed';
+    }
+  }
+  return solid ? 'solid' : 'air';
+}
+
+/** The cells around every brick that is not air. */
+function occupiedCells(clay: Clay): CellBox | null {
+  let a0 = clay.bx, b0 = clay.by, c0 = clay.bz, a1 = -1, b1 = -1, c1 = -1, n = 0;
+  for (let c = 0; c < clay.bz; c++) for (let b = 0; b < clay.by; b++) for (let a = 0; a < clay.bx; a++, n++) {
+    if (!clay.bricks[n]) continue;
+    if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b; if (c < c0) c0 = c; if (c > c1) c1 = c;
+  }
+  if (a1 < 0) return null;
+  return { i0: a0 * BRICK - 1, j0: b0 * BRICK - 1, k0: c0 * BRICK - 1, i1: (a1 + 1) * BRICK, j1: (b1 + 1) * BRICK, k1: (c1 + 1) * BRICK };
+}
 
 /** Mesh the cells in a box (cell (i, j, k) spans samples i..i+1 and so on; the box is
  *  half-open and clipped to the grid). The whole grid by default. */
 export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): SurfaceMesh {
-  const { nx, ny, nz, cell, data: D } = clay;
-  const i0 = Math.max(0, box?.i0 ?? 0), j0 = Math.max(0, box?.j0 ?? 0), k0 = Math.max(0, box?.k0 ?? 0);
-  const i1 = Math.min(nx - 1, box?.i1 ?? nx - 1), j1 = Math.min(ny - 1, box?.j1 ?? ny - 1), k1 = Math.min(nz - 1, box?.k1 ?? nz - 1);
+  const { nx, ny, nz, cell } = clay;
+  const want = box ?? occupiedCells(clay);
+  if (!want) return wantNormals ? { ...EMPTY, normals: new Float32Array(0) } : EMPTY;
+  const i0 = Math.max(0, want.i0), j0 = Math.max(0, want.j0), k0 = Math.max(0, want.k0);
+  const i1 = Math.min(nx - 1, want.i1), j1 = Math.min(ny - 1, want.j1), k1 = Math.min(nz - 1, want.k1);
+  // no surface where every brick the box reads is air, or every one is solid
+  if (i1 <= i0 || j1 <= j0 || k1 <= k0 || bricksState(clay, i0, i1, j0, j1, k0, k1) !== 'mixed') {
+    return wantNormals ? { ...EMPTY, normals: new Float32Array(0) } : EMPTY;
+  }
+  const D = denseView(clay).data;
   const sy = nx, sz = nx * ny;
   const off = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
   const x0 = -((nx - 1) / 2) * cell, y0 = -0.5 * cell, z0 = -((nz - 1) / 2) * cell; // position of sample (0, 0, 0)
-  // One slot per grid edge in the box: the vertex on it, or -1. An edge runs from a sample to
-  // one of 7 neighbors (along an axis, a face diagonal or the main diagonal), so a slot is
-  // (sample in the box) * 7 + (which neighbor). Much faster than a map.
-  const bw = i1 - i0 + 1, bh = j1 - j0 + 1, bd = k1 - k0 + 1;
-  const slots = bw > 0 && bh > 0 && bd > 0 ? bw * bh * bd * 7 : 0;
-  if (edgeVertex.length < slots) edgeVertex = new Int32Array(slots);
-  edgeVertex.fill(-1, 0, slots);
+  // One slot per grid edge: the vertex on it, or -1. An edge runs from a sample to one of 7
+  // neighbors (along an axis, a face diagonal or the main diagonal), so a slot is (sample) * 7
+  // + (which neighbor). Edges only reach one layer up in k, so two layers of slots are kept:
+  // the one the cells stand on and the one above. Much faster than a map.
+  const bw = i1 - i0 + 1, bh = j1 - j0 + 1;
+  const layer = bw * bh * 7;
+  if (slotsLo.length < layer) { slotsLo = new Int32Array(layer); slotsHi = new Int32Array(layer); }
+  slotsLo.fill(-1, 0, layer);
+  slotsHi.fill(-1, 0, layer);
   const val = [0, 0, 0, 0, 0, 0, 0, 0];
   let nv = 0, ni = 0; // vertices and indices so far
   let ci = 0, cj = 0, ck = 0; // the cell being meshed
 
-  /** minus the density gradient at a sample (it points out of the clay), into g */
+  // the density blurred (binomial, 2 samples each way, per axis) over the box and PAD around it
+  const W = bw + 2 * PAD, H = bh + 2 * PAD, Dp = k1 - k0 + 1 + 2 * PAD, WH = W * H;
+  if (wantNormals) {
+    const size = W * H * Dp;
+    if (blurA.length < size) { blurA = new Float32Array(size); blurB = new Float32Array(size); }
+    blurA.fill(0, 0, size);
+    // copy the samples in (air outside the grid)
+    const ia = Math.max(0, i0 - PAD), ib = Math.min(nx - 1, i1 + PAD);
+    for (let k = Math.max(0, k0 - PAD); k <= Math.min(nz - 1, k1 + PAD); k++) for (let j = Math.max(0, j0 - PAD); j <= Math.min(ny - 1, j1 + PAD); j++) {
+      const src = ia + sy * j + sz * k, dst = (ia - i0 + PAD) + W * (j - j0 + PAD) + WH * (k - k0 + PAD);
+      for (let q = 0; q <= ib - ia; q++) blurA[dst + q] = D[src + q];
+    }
+    const pass = (from: Float32Array, to: Float32Array, step: number): void => {
+      for (let o = 2 * step; o < size - 2 * step; o++) to[o] = from[o - 2 * step] + 4 * from[o - step] + 6 * from[o] + 4 * from[o + step] + from[o + 2 * step];
+    };
+    pass(blurA, blurB, 1);
+    pass(blurB, blurA, W);
+    pass(blurA, blurB, WH);
+  }
+  const G = blurB;
+
+  /** minus the gradient of the blurred density at a sample (it points out of the clay), into g */
   const g = [0, 0, 0];
   const gradient = (i: number, j: number, k: number): void => {
-    const o = i + sy * j + sz * k;
-    g[0] = D[i > 0 ? o - 1 : o] - D[i < nx - 1 ? o + 1 : o];
-    g[1] = D[j > 0 ? o - sy : o] - D[j < ny - 1 ? o + sy : o];
-    g[2] = D[k > 0 ? o - sz : o] - D[k < nz - 1 ? o + sz : o];
+    const o = (i - i0 + PAD) + W * (j - j0 + PAD) + WH * (k - k0 + PAD);
+    g[0] = G[o - 1] - G[o + 1];
+    g[1] = G[o - W] - G[o + W];
+    g[2] = G[o - WH] - G[o + WH];
   };
 
   /** the vertex on the edge between two corners of the current cell */
@@ -65,8 +126,9 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
     const a = p < q ? p : q, b = p < q ? q : p; // every edge of the split runs from a lower corner to a higher one
     const dx = CX[b] - CX[a], dy = CY[b] - CY[a], dz = CZ[b] - CZ[a];
     const li = ci + CX[a], lj = cj + CY[a], lk = ck + CZ[a];
-    const slot = ((li - i0) + bw * ((lj - j0) + bh * (lk - k0))) * 7 + dx + 2 * dy + 4 * dz - 1;
-    let v = edgeVertex[slot];
+    const slots = lk === ck ? slotsLo : slotsHi;
+    const slot = ((li - i0) + bw * (lj - j0)) * 7 + dx + 2 * dy + 4 * dz - 1;
+    let v = slots[slot];
     if (v >= 0) return v;
     const t = (ISO - val[a]) / (val[b] - val[a]);
     v = nv++;
@@ -82,7 +144,7 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
       const len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
       N[o] = gx / len; N[o + 1] = gy / len; N[o + 2] = gz / len;
     }
-    edgeVertex[slot] = v;
+    slots[slot] = v;
     return v;
   };
 
@@ -99,7 +161,9 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
 
   const o1 = off[1], o2 = off[2], o3 = off[3], o4 = off[4], o5 = off[5], o6 = off[6], o7 = off[7];
   const ins = [0, 0, 0, 0], outs = [0, 0, 0, 0];
-  for (let k = k0; k < k1; k++) for (let j = j0; j < j1; j++) {
+  for (let k = k0; k < k1; k++) {
+    if (k > k0) { const t = slotsLo; slotsLo = slotsHi; slotsHi = t; slotsHi.fill(-1, 0, layer); }
+    for (let j = j0; j < j1; j++) {
     let base = i0 + sy * j + sz * k;
     for (let i = i0; i < i1; i++, base++) {
       // most cells are all air or all clay: tell with as little work as possible
@@ -129,6 +193,7 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
           tri(a, c, d, ins[0], outs[0]);
         }
       }
+    }
     }
   }
   const mesh: SurfaceMesh = { positions: P.slice(0, nv * 3), indices: I.slice(0, ni) };

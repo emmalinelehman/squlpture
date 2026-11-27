@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseProject, serializeProject, type Project } from '../src/app/project';
 import {
-  PRINTERS, buildStroke, checkWatertight, clayBounds, clayMesh, claysEqual, cloneClay, insideClay, packClay, presetClay, presetShape, sculpt, unpackClay,
+  PRINTERS, buildStroke, checkWatertight, clayBounds, clayMesh, claysEqual, fromDense, insideClay, packClay, presetClay, presetShape, sculpt, toDense, unpackClay,
   type ClayMemory,
 } from '../src/geometry';
 import { DEFAULT_LOOK } from '../src/render/looks';
@@ -72,15 +72,16 @@ describe('project files (SPEC.md 7)', () => {
   it('rejects damaged clay', () => {
     const o = JSON.parse(serializeProject(project));
     for (const bad of [
-      { rle: 'not base64!' }, { rle: o.clay.rle.slice(0, 400) }, { nx: 0 }, { nx: 82 }, { ny: 'tall' }, { cell: -2 }, { nz: 100000 },
+      { bricks: 'not base64!' }, { bricks: o.clay.bricks.slice(0, 400) }, { states: o.clay.states.slice(0, 8) }, { nx: 0 }, { nx: 82 }, { ny: 'tall' }, { cell: -2 }, { nz: 100000 },
     ]) {
       expect(parseProject(JSON.stringify({ ...o, clay: { ...o.clay, ...bad } })).ok).toBe(false);
     }
   });
 
   it('a tampered file can never open the surface: the outermost samples come back as air', () => {
-    const full = cloneClay(clay);
-    full.data.fill(255);
+    const dense = toDense(clay);
+    dense.data.fill(255);
+    const full = fromDense(dense);
     const back = unpackClay(packClay(full))!;
     const mesh = clayMesh(back);
     expect(checkWatertight(mesh.indices, mesh.positions.length / 3).badEdges).toBe(0);

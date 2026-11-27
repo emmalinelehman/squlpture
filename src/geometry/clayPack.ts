@@ -1,7 +1,7 @@
-// Clay in a project file: run-length packed, then base64. Pure TS.
-// Most of the grid is long runs of air (0) and solid clay (255), so this is small.
+// Clay in a project file: the bricks the surface passes through, run-length packed, then
+// base64. Pure TS. Air and solid bricks are one byte each before packing.
 
-import { emptyClay, fixBed, type Clay } from './clay';
+import { BRICK, BRICK_SAMPLES, CELL_MM, clayFromBlob, clayToBlob, fromDense, gridSize, resampleDense, sealDense, toDense, type Clay, type DenseClay } from './clay';
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -36,11 +36,9 @@ function fromBase64(text: string): Uint8Array | null {
   return out;
 }
 
-export type PackedClay = { nx: number; ny: number; nz: number; cell: number; rle: string };
-
 /** Runs as (count, value) byte pairs, count 1..255. */
-export function packClay(c: Clay): PackedClay {
-  const D = c.data, runs: number[] = [];
+function rle(D: Uint8Array): Uint8Array {
+  const runs: number[] = [];
   for (let n = 0; n < D.length;) {
     const v = D[n];
     let len = 1;
@@ -48,34 +46,62 @@ export function packClay(c: Clay): PackedClay {
     runs.push(len, v);
     n += len;
   }
-  return { nx: c.nx, ny: c.ny, nz: c.nz, cell: c.cell, rle: toBase64(Uint8Array.from(runs)) };
+  return Uint8Array.from(runs);
+}
+
+/** `size` bytes back from runs, or null if they don't add up to it. */
+function unrle(runs: Uint8Array | null, size: number): Uint8Array | null {
+  if (!runs || runs.length % 2 !== 0) return null;
+  const D = new Uint8Array(size);
+  let n = 0;
+  for (let r = 0; r < runs.length; r += 2) {
+    const len = runs[r];
+    if (len === 0 || n + len > size) return null;
+    D.fill(runs[r + 1], n, n + len);
+    n += len;
+  }
+  return n === size ? D : null;
+}
+
+/** The clay in a file. Now: `states` (a byte per brick: 0 air, 1 solid, 2 stored) and
+ *  `bricks` (the stored bricks' samples), both run-length packed. Before the brick grid
+ *  (project versions 2 and 3): `rle`, every sample of a 2 mm grid. */
+export type PackedClay = { nx: number; ny: number; nz: number; cell: number; states: string; bricks: string };
+type OldPackedClay = { nx: number; ny: number; nz: number; cell: number; rle: string };
+
+export function packClay(c: Clay): PackedClay {
+  const blob = clayToBlob(c);
+  return { nx: c.nx, ny: c.ny, nz: c.nz, cell: c.cell, states: toBase64(rle(blob.states)), bricks: toBase64(rle(blob.data)) };
 }
 
 const dim = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 4 && v <= 400;
 
-/** The clay back from a file, or null if it is damaged. The outermost samples are forced
- *  back to air, whatever the file says, so the surface is always closed. */
+/** The clay back from a file, or null if it is damaged. A grid saved with another cell size
+ *  (2 mm, before the brick grid) is resampled to the working grid. The outermost samples are
+ *  forced back to air, whatever the file says, so the surface is always closed. */
 export function unpackClay(p: unknown): Clay | null {
-  const o = p as Partial<PackedClay> | null;
-  if (!o || typeof o !== 'object' || !dim(o.nx) || !dim(o.ny) || !dim(o.nz) || typeof o.rle !== 'string') return null;
+  const o = p as Partial<PackedClay & OldPackedClay> | null;
+  if (!o || typeof o !== 'object' || !dim(o.nx) || !dim(o.ny) || !dim(o.nz)) return null;
   if (typeof o.cell !== 'number' || !(o.cell > 0.1 && o.cell < 50) || o.nx * o.ny * o.nz > 8_000_000) return null;
-  const runs = fromBase64(o.rle);
-  if (!runs || runs.length % 2 !== 0) return null;
-  const clay = emptyClay(o.nx, o.ny, o.nz, o.cell), D = clay.data;
-  let n = 0;
-  for (let r = 0; r < runs.length; r += 2) {
-    const len = runs[r];
-    if (len === 0 || n + len > D.length) return null;
-    D.fill(runs[r + 1], n, n + len);
-    n += len;
+  let dense: DenseClay;
+  if (typeof o.rle === 'string') {
+    const data = unrle(fromBase64(o.rle), o.nx * o.ny * o.nz);
+    if (!data) return null;
+    dense = { nx: o.nx, ny: o.ny, nz: o.nz, cell: o.cell, data };
+  } else {
+    if (typeof o.states !== 'string' || typeof o.bricks !== 'string') return null;
+    const count = Math.ceil(o.nx / BRICK) * Math.ceil(o.ny / BRICK) * Math.ceil(o.nz / BRICK);
+    const states = unrle(fromBase64(o.states), count);
+    if (!states) return null;
+    let stored = 0;
+    for (const s of states) if (s === 2) stored++;
+    const data = unrle(fromBase64(o.bricks), stored * BRICK_SAMPLES);
+    const clay = data && clayFromBlob({ nx: o.nx, ny: o.ny, nz: o.nz, cell: o.cell, states, data });
+    if (!clay) return null;
+    dense = toDense(clay);
   }
-  if (n !== D.length) return null;
-  const { nx, ny, nz } = clay;
-  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const edge = i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1;
-    const o2 = i + nx * (j + ny * k);
-    if (edge) D[o2] = 0;
-  }
-  fixBed(clay); // under the bed: never clay, and the base flat at y = 0
-  return clay;
+  const size = gridSize();
+  if (dense.cell !== CELL_MM || dense.nx !== size.nx || dense.ny !== size.ny || dense.nz !== size.nz) dense = resampleDense(dense);
+  else sealDense(dense); // never clay on the edge or under the bed, and the base flat at y = 0
+  return fromDense(dense);
 }
