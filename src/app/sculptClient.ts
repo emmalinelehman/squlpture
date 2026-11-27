@@ -3,7 +3,7 @@
 // (or with ?sculpt=main) it runs here, one request per task, with the same messages.
 
 import { clayToBlob, type Clay } from '../geometry';
-import { ClayEngine, type EngineRequest, type EngineResult } from './clayEngine';
+import { ClayEngine, type Display, type EngineRequest, type EngineResult } from './clayEngine';
 
 type FrameRequest = Omit<Extract<EngineRequest, { type: 'frame' }>, 'type'>;
 
@@ -34,12 +34,12 @@ export class SculptClient {
   }
 
   /** Replace the engine's clay. Results of anything sent before this are dropped. */
-  load(clay: Clay, overhangDeg: number | null): void {
-    this.send({ type: 'load', clay: clayToBlob(clay), epoch: ++this.epoch, overhangDeg });
+  load(clay: Clay, display: Display): void {
+    this.send({ type: 'load', clay: clayToBlob(clay), epoch: ++this.epoch, ...display });
   }
 
-  remesh(overhangDeg: number | null): void {
-    this.send({ type: 'remesh', overhangDeg });
+  remesh(display: Display): void {
+    this.send({ type: 'remesh', ...display });
   }
 
   /** One step of sculpting. Returns false (and sends nothing) while the engine is busy. */

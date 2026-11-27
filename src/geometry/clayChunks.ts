@@ -31,11 +31,11 @@ export function chunkGrid(clay: { nx: number; ny: number; nz: number }): { cx: n
 }
 
 /** The surface inside one block. `overhangDeg`: tint surfaces that overhang by more than
- *  this many degrees; null for no tint. */
-export function buildChunk(clay: Clay, key: number, overhangDeg: number | null): ChunkMesh {
+ *  this many degrees; null for no tint. `step`: 2 for a lighter mesh (every other sample). */
+export function buildChunk(clay: Clay, key: number, overhangDeg: number | null, step = 1): ChunkMesh {
   const C = CHUNK_CELLS, { cx, cy } = chunkGrid(clay);
   const a = key % cx, b = Math.floor(key / cx) % cy, c = Math.floor(key / (cx * cy));
-  const m = meshClay(clay, { i0: a * C, j0: b * C, k0: c * C, i1: (a + 1) * C, j1: (b + 1) * C, k1: (c + 1) * C }, true);
+  const m = meshClay(clay, { i0: a * C, j0: b * C, k0: c * C, i1: (a + 1) * C, j1: (b + 1) * C, k1: (c + 1) * C }, true, step);
   const normals = m.normals!;
   let colors: Float32Array | null = null;
   if (overhangDeg !== null && m.indices.length) {

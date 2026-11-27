@@ -97,27 +97,34 @@ function occupiedCells(clay: Clay): CellBox | null {
 }
 
 /** Mesh the cells in a box (cell (i, j, k) spans samples i..i+1 and so on; the box is
- *  half-open and clipped to the grid). The whole grid by default. */
-export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): SurfaceMesh {
+ *  half-open and clipped to the grid). The whole grid by default.
+ *  `step`: mesh every step-th sample only, for a lighter display mesh (2: a quarter of the
+ *  triangles; features thinner than 2 cells may not show). The box must start on a multiple
+ *  of it. Exports always use 1. */
+export function meshClay(clay: Clay, box?: CellBox, wantNormals = false, step = 1): SurfaceMesh {
   const { nx, ny, nz, cell } = clay;
   const want = box ?? occupiedCells(clay);
   if (!want) return wantNormals ? { ...EMPTY, normals: new Float32Array(0) } : EMPTY;
-  const i0 = Math.max(0, want.i0), j0 = Math.max(0, want.j0), k0 = Math.max(0, want.k0);
-  const i1 = Math.min(nx - 1, want.i1), j1 = Math.min(ny - 1, want.j1), k1 = Math.min(nz - 1, want.k1);
+  const down = (v: number) => Math.max(0, Math.floor(v / step) * step);
+  const i0 = down(want.i0), j0 = down(want.j0), k0 = down(want.k0);
+  // the last sample of the lattice along each axis: whole steps from the first
+  const last = (lo: number, hi: number, n: number) => lo + Math.floor((Math.min(n - 1, hi + step - 1) - lo) / step) * step;
+  const i1 = last(i0, want.i1, nx), j1 = last(j0, want.j1, ny), k1 = last(k0, want.k1, nz);
   // no surface where every brick the box reads is air, or every one is solid
   if (i1 <= i0 || j1 <= j0 || k1 <= k0 || bricksState(clay, i0, i1, j0, j1, k0, k1) !== 'mixed') {
     return wantNormals ? { ...EMPTY, normals: new Float32Array(0) } : EMPTY;
   }
   const D = denseView(clay).data;
   const sy = nx, sz = nx * ny;
-  const off = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
+  const off = [0, step, step * sy, step * (sy + 1), step * sz, step * (sz + 1), step * (sz + sy), step * (sz + sy + 1)];
   const x0 = -((nx - 1) / 2) * cell, y0 = -0.5 * cell, z0 = -((nz - 1) / 2) * cell; // position of sample (0, 0, 0)
   // One slot per grid edge: the vertex on it, or -1. An edge runs from a sample to one of 7
   // neighbors (along an axis, a face diagonal or the main diagonal), so a slot is (sample) * 7
   // + (which neighbor). Edges only reach one layer up in k, so two layers of slots are kept:
   // the one the cells stand on and the one above. Much faster than a map.
-  const bw = i1 - i0 + 1, bh = j1 - j0 + 1;
+  const bw = (i1 - i0) / step + 1, bh = (j1 - j0) / step + 1;
   const layer = bw * bh * 7;
+  const fw = i1 - i0 + 1, fh = j1 - j0 + 1; // in samples, for the gradient cache
   if (slotsLo.length < layer) { slotsLo = new Int32Array(layer); slotsHi = new Int32Array(layer); }
   slotsLo.fill(-1, 0, layer);
   slotsHi.fill(-1, 0, layer);
@@ -128,12 +135,12 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
   // Normals: minus the gradient of the density, smoothed across the surface (a Sobel
   // kernel: the difference along each axis, weighted 1-2-1 over the 3 x 3 samples across
   // it). Kept per sample for the call, since each sample is an end of up to 14 edges.
-  const bd = k1 - k0 + 1, cache = wantNormals ? bw * bh * bd : 0;
+  const bd = k1 - k0 + 1, cache = wantNormals ? fw * fh * bd : 0;
   if (gradOf.length < cache * 3) { gradOf = new Float32Array(cache * 3); gradStamp = new Uint32Array(cache); }
   const stamp = ++gradCall;
   const g = [0, 0, 0];
   const gradient = (i: number, j: number, k: number): void => {
-    const c = (i - i0) + bw * ((j - j0) + bh * (k - k0));
+    const c = (i - i0) + fw * ((j - j0) + fh * (k - k0));
     if (gradStamp[c] === stamp) { g[0] = gradOf[c * 3]; g[1] = gradOf[c * 3 + 1]; g[2] = gradOf[c * 3 + 2]; return; }
     let gx = 0, gy = 0, gz = 0;
     if (i > 0 && j > 0 && k > 0 && i < nx - 1 && j < ny - 1 && k < nz - 1) {
@@ -162,21 +169,21 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
   /** the vertex on the edge between two corners (a < b) of the current cell */
   const vertex = (a: number, b: number): number => {
     const dx = CX[b] - CX[a], dy = CY[b] - CY[a], dz = CZ[b] - CZ[a];
-    const li = ci + CX[a], lj = cj + CY[a], lk = ck + CZ[a];
+    const li = ci + CX[a] * step, lj = cj + CY[a] * step, lk = ck + CZ[a] * step;
     const slots = lk === ck ? slotsLo : slotsHi;
-    const slot = ((li - i0) + bw * (lj - j0)) * 7 + dx + 2 * dy + 4 * dz - 1;
+    const slot = ((li - i0) / step + bw * ((lj - j0) / step)) * 7 + dx + 2 * dy + 4 * dz - 1;
     let v = slots[slot];
     if (v >= 0) return v;
     const t = (ISO - val[a]) / (val[b] - val[a]);
     v = nv++;
     const o = v * 3;
-    P[o] = x0 + (li + dx * t) * cell;
-    P[o + 1] = y0 + (lj + dy * t) * cell;
-    P[o + 2] = z0 + (lk + dz * t) * cell;
+    P[o] = x0 + (li + dx * step * t) * cell;
+    P[o + 1] = y0 + (lj + dy * step * t) * cell;
+    P[o + 2] = z0 + (lk + dz * step * t) * cell;
     if (wantNormals) {
       gradient(li, lj, lk);
       const ax = g[0], ay = g[1], az = g[2];
-      gradient(li + dx, lj + dy, lk + dz);
+      gradient(li + dx * step, lj + dy * step, lk + dz * step);
       const gx = ax + (g[0] - ax) * t, gy = ay + (g[1] - ay) * t, gz = az + (g[2] - az) * t;
       const len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
       N[o] = gx / len; N[o + 1] = gy / len; N[o + 2] = gz / len;
@@ -186,11 +193,11 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false): Surfac
   };
 
   const o1 = off[1], o2 = off[2], o3 = off[3], o4 = off[4], o5 = off[5], o6 = off[6], o7 = off[7];
-  for (let k = k0; k < k1; k++) {
+  for (let k = k0; k < k1; k += step) {
     if (k > k0) { const t = slotsLo; slotsLo = slotsHi; slotsHi = t; slotsHi.fill(-1, 0, layer); }
-    for (let j = j0; j < j1; j++) {
+    for (let j = j0; j < j1; j += step) {
       let base = i0 + sy * j + sz * k;
-      for (let i = i0; i < i1; i++, base++) {
+      for (let i = i0; i < i1; i += step, base += step) {
         // most cells are all air or all clay: tell with as little work as possible
         const v0 = D[base], v7 = D[base + o7];
         const in0 = v0 > ISO;

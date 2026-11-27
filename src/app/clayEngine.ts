@@ -10,13 +10,17 @@ import {
   type ChunkMesh, type Clay, type ClayBlob, type ClayContact, type ClayMemory, type ClayParams, type ContactState, type SquashScale,
 } from '../geometry';
 
+/** How the display mesh is built: the overhang tint's limit (degrees, null for none), and
+ *  whether to mesh every sample (1) or every other one (2: a quarter of the triangles). */
+export type Display = { overhangDeg: number | null; step: number };
+
 export type EngineRequest =
   /** replace the clay (start, undo, a preset, an opened project); `epoch` marks its results */
-  | { type: 'load'; clay: ClayBlob; epoch: number; overhangDeg: number | null }
-  /** rebuild the whole display mesh (the overhang tint changed) */
-  | { type: 'remesh'; overhangDeg: number | null }
+  | ({ type: 'load'; clay: ClayBlob; epoch: number } & Display)
+  /** rebuild the whole display mesh (the overhang tint or the mesh step changed) */
+  | ({ type: 'remesh' } & Display)
   /** one step of sculpting */
-  | { type: 'frame'; contacts: ClayContact[]; dt: number; nowMs: number; angle: number; prevAngle: number; params: ClayParams; overhangDeg: number | null };
+  | ({ type: 'frame'; contacts: ClayContact[]; dt: number; nowMs: number; angle: number; prevAngle: number; params: ClayParams } & Display);
 
 export type BrickPatch = { index: Int32Array; states: Uint8Array; data: Uint8Array };
 
@@ -78,7 +82,7 @@ export class ClayEngine {
     const t1 = performance.now();
     res.full = dirty === 'all';
     for (const key of dirty === 'all' ? allChunks(this.clay) : dirty) {
-      const chunk = buildChunk(this.clay, key, req.overhangDeg);
+      const chunk = buildChunk(this.clay, key, req.overhangDeg, req.step);
       if (chunk.indices.length || !res.full) res.chunks.push(chunk); // a full list leaves empty blocks out
     }
     res.meshMs = performance.now() - t1;

@@ -6,6 +6,7 @@ export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
   | 'spinRpm'
   | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
+  | 'flatMm' | 'flatSmooth' | 'flatAngleDeg' | 'squashSpeed' | 'squashVolume'
   | 'drawSmoothMm' | 'ribbonWidthMm' | 'penPoint';
 
 export type TuningDef = {
@@ -49,6 +50,16 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'With the wheel stopped: how much of the clay a push displaces bulges up around the dent. Spinning, all of it rises and the form gets taller. 0 = it just disappears.' },
   { key: 'smooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
     help: 'Smoothing where a finger pushes, so tracking noise never leaves the clay rough.' },
+  { key: 'flatAngleDeg', group: 'Shaping', label: 'Flat finger angle', min: 10, max: 60, step: 5, def: 30, unit: '°',
+    help: 'A finger within this angle of the surface lies flat on it: its pad smooths instead of its tip pushing. Higher = smooths more readily. Hold F to smooth with any contact.' },
+  { key: 'flatMm', group: 'Shaping', label: 'Pad size', min: 4, max: 20, step: 0.5, def: 9, unit: 'mm',
+    help: 'Radius a flat finger smooths. A flat hand smooths its palm size.' },
+  { key: 'flatSmooth', group: 'Shaping', label: 'Smoothing speed', min: 0.5, max: 8, step: 0.5, def: 4,
+    help: 'How fast a pad evens out bumps. At 4 a 5 mm bump is gone in about a second.' },
+  { key: 'squashSpeed', group: 'Shaping', label: 'Squash speed', min: 10, max: 200, step: 10, def: 80, unit: 'mm/s',
+    help: 'The fastest the form follows a palm pressing down on its top, or two palms squeezing its sides.' },
+  { key: 'squashVolume', group: 'Shaping', label: 'Squash keeps volume', min: 0, max: 1, step: 0.05, def: 1,
+    help: 'At 1 a squashed form gets as much wider as it gets shorter (and a squeezed one taller): the same clay. At 0 it only gets shorter.' },
   { key: 'drawSmoothMm', group: 'Draw', label: 'Stroke smoothing', min: 0, max: 15, step: 0.5, def: 4, unit: 'mm',
     help: 'Smooths hand jitter out of a drawn stroke.' },
   { key: 'ribbonWidthMm', group: 'Draw', label: 'Ribbon width', min: 4, max: 40, step: 1, def: 12, unit: 'mm',

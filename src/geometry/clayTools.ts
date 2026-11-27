@@ -209,6 +209,9 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
   const cos = Math.cos(angle), sin = Math.sin(angle);
 
   const wallMin = params.wallMinMm ?? 2 * clay.cell;
+  // the smoothing where a finger pushes blends each sample with the next ones: one cell's
+  // reach, so finer cells need more of it for the same smoothing in mm (the value is for 2 mm)
+  const autoSmooth = params.smooth * (2 / clay.cell) ** 2;
   const flatMm = params.flatMm ?? FLAT_MM, flatSmooth = params.flatSmooth ?? FLAT_SMOOTH, flatAngle = params.flatAngleDeg ?? FLAT_ANGLE_DEG;
   // squash first: while one is open the hands hold the whole form and nothing else shapes it
   const quiet = new Set<string>();
@@ -339,7 +342,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
         const down = ny < -0.7, rc = Math.abs(c.x);
         rings.push({
           id: c.id, mem, rc, yc: c.y, nr, ny, sd: p.sd, move, lateral,
-          smoothR: r + 2 * clay.cell, smooth: 1 - Math.exp(-params.smooth * (c.kind === 'palm' ? 3 : 1) * dt),
+          smoothR: r + 4, smooth: 1 - Math.exp(-autoSmooth * (c.kind === 'palm' ? 3 : 1) * dt),
           sharpR: r * 2.2 + PUSH_DEPTH_MM,
           yMin: down ? c.y - lateral : c.y + lateral * 0.6,
           rhoMin: down ? rc + lateral : 0,
@@ -387,8 +390,8 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
           }
         }
       }
-      const s = 1 - Math.exp(-params.smooth * (c.kind === 'palm' ? 3 : 1) * dt);
-      if (c.kind !== 'scoop' && s > 0 && ed.writes > before) ed.smooth(lx, c.y, lz, r + 2 * clay.cell, s);
+      const s = 1 - Math.exp(-autoSmooth * (c.kind === 'palm' ? 3 : 1) * dt);
+      if (c.kind !== 'scoop' && s > 0 && ed.writes > before) ed.smooth(lx, c.y, lz, r + 4, s);
     }
     if (ed.writes > before) {
       frame.acting.add(c.id);

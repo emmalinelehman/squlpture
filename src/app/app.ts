@@ -35,7 +35,7 @@ import { tuningValue, storedTuning, validTuning, type Tuning } from './tuning';
 import { TuningPanel } from '../ui/tuningPanel';
 import { DebugOverlay } from '../ui/debugOverlay';
 import { PerfRecorder } from './perfRecorder';
-import { applyPatch, type EngineResult } from './clayEngine';
+import { applyPatch, type Display, type EngineResult } from './clayEngine';
 import { SculptClient } from './sculptClient';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -93,6 +93,9 @@ export class App {
    *  so it is classified from where it starts. */
   private drag: { id: string; kind: ToolKind; point: Vec2; pointerId: number } | null = null;
   private drags = 0;
+  /** F is held: every contact smooths. Q is held: a mouse drag is an open palm (for squash). */
+  private smoothHeld = false;
+  private palmHeld = false;
   private hover: Vec2 | null = null;
 
   readonly history = new History<Model>(modelsEqual, UNDO_STEPS);
@@ -204,8 +207,8 @@ export class App {
     this.clay = saved?.clay ?? presetClay(this.preset, this.printer.minOpeningMm);
     this.strokes = saved?.strokes ?? [];
     this.sculptor = new SculptClient(r => this.onSculpt(r), new URLSearchParams(location.search).get('sculpt') === 'main');
-    this.sculptor.onFallBack = () => this.sculptor.load(this.clay, this.overhangDeg);
-    this.sculptor.load(this.clay, this.overhangDeg);
+    this.sculptor.onFallBack = () => this.sculptor.load(this.clay, this.display);
+    this.sculptor.load(this.clay, this.display);
     this.refreshExtent();
     this.spin = newSpin(idleRpm(this.reducedMotion, this.tuning.spinRpm));
     this.bindSpin();
@@ -271,7 +274,7 @@ export class App {
       const same = claysEqual(m.clay, this.clay);
       this.clay = m.clay;
       // the engine starts over from this clay; results of steps sent before now are dropped
-      this.sculptor.load(this.clay, this.overhangDeg);
+      this.sculptor.load(this.clay, this.display);
       this.touchStates.clear();
       this.touchActing.clear();
       this.engineActive = false;
@@ -455,7 +458,7 @@ export class App {
 
   setShowOverhangs(on: boolean): void {
     this.showOverhangs = on;
-    this.sculptor.remesh(this.overhangDeg);
+    this.sculptor.remesh(this.display);
     try { localStorage.setItem('squlpture.overhangs', JSON.stringify(on)); } catch { /* not remembered */ }
   }
 
@@ -473,6 +476,7 @@ export class App {
     try { if (on) localStorage.setItem(SAFE_KEY, '1'); else localStorage.removeItem(SAFE_KEY); } catch { /* not remembered */ }
     this.governor = newGovernor(on);
     this.updateGraphics();
+    this.sculptor.remesh(this.display); // safe graphics draws a lighter mesh
   }
 
   /** Full graphics while the camera runs (Look panel). Remembered per browser. */
@@ -533,9 +537,12 @@ export class App {
     this.flash('Switched to a simpler material to keep motion smooth.', 6000);
   }
 
-  /** the overhang tint's limit, degrees, or null while the tint is off */
-  private get overhangDeg(): number | null {
-    return this.showOverhangs ? this.printer.overhangDeg : null;
+  /** How the engine builds the display mesh: the overhang tint's limit while the tint is on,
+   *  and every sample of the clay, or every other one in safe graphics (a quarter of the
+   *  triangles; the clay itself stays 1 mm). ?mesh=1|2 sets the step, for measuring. */
+  private get display(): Display {
+    const pin = Number(new URLSearchParams(location.search).get('mesh'));
+    return { overhangDeg: this.showOverhangs ? this.printer.overhangDeg : null, step: pin === 1 || pin === 2 ? pin : this.safeGraphics ? 2 : 1 };
   }
 
   /** A result from the sculpt engine: the bricks a step changed go into this copy of the clay
@@ -555,6 +562,11 @@ export class App {
         this.afterClayChange();
       }
       this.stage.setSquash(r.squash);
+      // a squash ended: the strokes go where the clay they sit on went (their thickness stays)
+      if (r.baked && this.strokes.length) {
+        const { xz, y } = r.baked;
+        this.setStrokes(this.strokes.map(st => ({ ...st, points: st.points.map((v, n) => v * (n % 3 === 1 ? y : xz)) })));
+      }
     }
     if (r.chunks.length || r.full) {
       this.perf.add('remesh', r.meshMs);
@@ -585,7 +597,7 @@ export class App {
     this.printer = PRINTERS[id];
     this.lookPanel.sync();
     this.refreshStrokeStatus(); // the minimum thickness changed
-    if (this.showOverhangs) this.sculptor.remesh(this.overhangDeg);
+    if (this.showOverhangs) this.sculptor.remesh(this.display);
     this.exportPanel.markDirty();
     this.scheduleAutosave();
   }
@@ -690,7 +702,7 @@ export class App {
       e.preventDefault();
       this.endTouch(); // the mouse takes over from the hands, as its own undo step
       canvas.setPointerCapture(e.pointerId);
-      this.drag = { id: `mouse-${++this.drags}`, kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : 'push', point: p, pointerId: e.pointerId };
+      this.drag = { id: `mouse-${++this.drags}`, kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : this.palmHeld ? 'palm' : 'push', point: p, pointerId: e.pointerId };
       this.hover = p;
       if (this.drawMode && !this.stroke) this.beginStroke('mouse'); // a drag is a stroke
     });
@@ -707,6 +719,16 @@ export class App {
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('pointerleave', () => { if (!this.drag) this.hover = null; });
+    // held keys: F smooths with any contact; Q makes the mouse an open palm
+    const held = (e: KeyboardEvent, down: boolean) => {
+      if (down && (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') this.smoothHeld = down;
+      else if (k === 'q') this.palmHeld = down;
+    };
+    addEventListener('keydown', e => held(e, true));
+    addEventListener('keyup', e => held(e, false));
+    addEventListener('blur', () => { this.smoothHeld = this.palmHeld = false; });
   }
 
   /** Close the open touch session, committing its undo step. */
@@ -907,10 +929,12 @@ export class App {
    *  thread; while it is busy with a step, the time waits and goes into the next one. A touch
    *  session is one undo step. */
   private updateTouch(dt: number, now: number): void {
-    const contacts: ClayContact[] =
+    let contacts: ClayContact[] =
       this.drawMode ? [] // draw mode sketches instead
       : this.drag ? [{ id: this.drag.id, kind: this.drag.kind, x: this.drag.point.x, y: this.drag.point.y }]
       : this.contacts;
+    // F held: every contact smooths, whatever its pose or angle (a palm over its own size)
+    if (this.smoothHeld) contacts = contacts.map(c => ({ ...c, kind: 'smooth' as const, radiusMm: c.kind === 'palm' ? this.tuning.palmMm : undefined }));
     this.pendingDt = Math.min(MAX_SCULPT_DT, this.pendingDt + dt);
     if (contacts.length === 0 && !this.engineActive) {
       // nothing touches and the engine has nothing to finish: no step
@@ -921,8 +945,11 @@ export class App {
     } else {
       const t = this.tuning;
       const sent = this.sculptor.frame({
-        contacts, dt: this.pendingDt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle, overhangDeg: this.overhangDeg,
-        params: { strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth },
+        contacts, dt: this.pendingDt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle, ...this.display,
+        params: {
+          strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth,
+          flatMm: t.flatMm, flatSmooth: t.flatSmooth, flatAngleDeg: t.flatAngleDeg, squashSpeed: t.squashSpeed, squashVolume: t.squashVolume,
+        },
       });
       if (sent) { this.pendingDt = 0; this.prevAngle = this.spin.angle; }
     }
@@ -979,12 +1006,13 @@ export class App {
       this.stage.setCursor(this.drag?.point ?? this.hover, 0xffffff, !!this.drag); // mouse only
     }
     this.onboarding.update(live && this.tracker.state === 'ready', this.tracker.hands.length > 0, {
-      pushing: actingKinds.has('push') || actingKinds.has('palm'), scooping: actingKinds.has('scoop'), grabbing: actingKinds.has('grab'),
+      pushing: actingKinds.has('push') || actingKinds.has('palm') || actingKinds.has('smooth'), scooping: actingKinds.has('scoop'), grabbing: actingKinds.has('grab'),
       turned: this.turned, paused: this.spin.paused,
     }, dt, now);
     this.turned = false;
 
     this.hint.textContent = now < this.notice.until ? this.notice.text
+      : this.smoothHeld && !this.drawMode ? 'Smoothing: every touch smooths while F is held.'
       : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw in the air. Strokes must touch the form. [ ] thickness, B line or ribbon, D when done.`
       : '';
     if (this.recorder.recording) $('recTime').textContent = formatElapsed(now - this.recorder.startedAt);

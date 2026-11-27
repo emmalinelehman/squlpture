@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ClayEngine, applyPatch, resultTransfers, type EngineResult } from '../src/app/clayEngine';
 import {
-  PRINTERS, checkWatertight, clayFromBlob, clayMesh, clayToBlob, claysEqual, cloneClay, meshClay, presetClay,
+  PRINTERS, checkWatertight, clayFromBlob, clayMesh, clayToBlob, claysEqual, cloneClay, meshClay, presetClay, signedVolume,
   type ChunkMesh, type Clay, type ClayContact,
 } from '../src/geometry';
 
@@ -17,7 +17,7 @@ class Mirror {
   results: EngineResult[] = [];
   constructor(readonly engine: ClayEngine, start: Clay) {
     this.clay = cloneClay(start);
-    this.take(engine.handle({ type: 'load', clay: clayToBlob(start), epoch: 1, overhangDeg: null }));
+    this.take(engine.handle({ type: 'load', clay: clayToBlob(start), epoch: 1, overhangDeg: null, step: 1 }));
   }
   take(result: EngineResult): EngineResult {
     const r = structuredClone(result, { transfer: resultTransfers(result) });
@@ -29,7 +29,7 @@ class Mirror {
   }
   frame(contacts: ClayContact[], f: number, rpm = 0): EngineResult {
     const w = (rpm * 2 * Math.PI) / 60 / 30;
-    return this.take(this.engine.handle({ type: 'frame', contacts, dt: 1 / 30, nowMs: f * 33.3, angle: w * (f + 1), prevAngle: w * f, params, overhangDeg: null }));
+    return this.take(this.engine.handle({ type: 'frame', contacts, dt: 1 / 30, nowMs: f * 33.3, angle: w * (f + 1), prevAngle: w * f, params, overhangDeg: null, step: 1 }));
   }
   triangles(): number {
     let n = 0;
@@ -40,7 +40,7 @@ class Mirror {
 
 /** every display block as a fresh engine builds it from this clay */
 function freshChunks(clay: Clay): Map<number, ChunkMesh> {
-  const r = new ClayEngine().handle({ type: 'load', clay: clayToBlob(clay), epoch: 1, overhangDeg: null });
+  const r = new ClayEngine().handle({ type: 'load', clay: clayToBlob(clay), epoch: 1, overhangDeg: null, step: 1 });
   return new Map(r.chunks.map(c => [c.key, c]));
 }
 
@@ -116,15 +116,31 @@ describe('sculpt engine', () => {
     m.frame([{ id: 'a', kind: 'push', x: 90, y: 35 }], 0);
     expect(m.results.at(-1)!.active).toBe(true); // it remembers the contact
     const cup = presetClay('bowl', PRINTERS.filament.minOpeningMm);
-    const r = m.take(engine.handle({ type: 'load', clay: clayToBlob(cup), epoch: 2, overhangDeg: null }));
+    const r = m.take(engine.handle({ type: 'load', clay: clayToBlob(cup), epoch: 2, overhangDeg: null, step: 1 }));
     expect(r.epoch).toBe(2);
     expect(r.full).toBe(true);
     expect(m.triangles()).toBe(meshClay(cup).indices.length / 3);
     expect(m.frame([], 1).active).toBe(false);
-    const tinted = m.take(engine.handle({ type: 'remesh', overhangDeg: 45 }));
+    const tinted = m.take(engine.handle({ type: 'remesh', overhangDeg: 45, step: 1 }));
     expect(tinted.full).toBe(true);
     // a bowl's outside leans out by more than 45 degrees low down: some vertices are tinted
     expect(tinted.chunks.some(c => c.colors && c.colors.some(v => v < 1))).toBe(true);
     expect(clayFromBlob(clayToBlob(cup))).not.toBeNull();
+  });
+
+  it('the lighter display mesh (every other sample) has about a quarter of the triangles and the same shape', () => {
+    const engine = new ClayEngine(), m = new Mirror(engine, lump);
+    const full = m.triangles();
+    m.take(engine.handle({ type: 'remesh', overhangDeg: null, step: 2 }));
+    expect(m.triangles()).toBeGreaterThan(full / 5);
+    expect(m.triangles()).toBeLessThan(full / 3);
+    // as one mesh it is closed, and encloses the same volume within 2%
+    const coarse = meshClay(lump, undefined, false, 2), fine = meshClay(lump);
+    expect(checkWatertight(coarse.indices, coarse.positions.length / 3).badEdges).toBe(0);
+    const vol = (mesh: { positions: Float64Array; indices: Uint32Array }) => signedVolume(mesh);
+    expect(Math.abs(vol(coarse) / vol(fine) - 1)).toBeLessThan(0.02);
+    // a touch still rebuilds only the blocks it changed, at the same step
+    const r = m.take(engine.handle({ type: 'frame', contacts: [{ id: 'a', kind: 'push', x: 90, y: 35 }], dt: 1 / 30, nowMs: 0, angle: 0, prevAngle: 0, params, overhangDeg: null, step: 2 }));
+    expect(r.full).toBe(false);
   });
 });

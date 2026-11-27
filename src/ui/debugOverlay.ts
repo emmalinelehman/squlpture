@@ -13,7 +13,7 @@ const BONES: [number, number][] = [
 const TIPS = new Set([4, 8, 12, 16, 20]);
 const HAND_COLOR = { left: '#8ab4ff', right: '#ffb15a' } as const;
 /** fingertip ring color by what the contact does */
-const MODE_COLOR: Record<string, string> = { push: '#9be8c4', scoop: '#ff8ea4', palm: '#b49cff', grab: '#ffd35a', idle: '#6b717c' };
+const MODE_COLOR: Record<string, string> = { push: '#9be8c4', scoop: '#ff8ea4', palm: '#b49cff', grab: '#ffd35a', smooth: '#7fd4ff', idle: '#6b717c' };
 
 export type DebugStats = { trackHz: number; detectMs: number; frameMs: number; delegate: string; detectSize: string; pose: string };
 
@@ -91,7 +91,7 @@ export class DebugOverlay {
       `frame ${s.frameMs.toFixed(0)} ms`,
       `${s.delegate || '…'} · input ${s.detectSize || '…'}`,
       s.pose,
-      'rings: green push · pink scoop (curled) · yellow grab · grey ignored',
+      'rings: green push · pink scoop (curled) · yellow grab · blue smooth (F) · grey ignored',
     ].filter(Boolean).join('\n');
   }
 }
