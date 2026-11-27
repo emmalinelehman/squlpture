@@ -16,7 +16,7 @@ Gesture-controlled 3D sculpting in the browser: sculpt a spinning form of free-f
 ## Commands
 
 - `npm run dev`: local dev server
-- `npm test`: Vitest (geometry and export tests in `tests/`). The clay tool tests run on 2 mm cells for speed; `CLAY_CELL=1 npx vitest run tests/clay.test.ts tests/clayShape.test.ts` runs them on the app's 1 mm cells (about 8 minutes)
+- `npm test`: Vitest (geometry and export tests in `tests/`). The clay tool tests run on 2 mm cells for speed; `CLAY_CELL=1 npx vitest run tests/clay.test.ts tests/clayShape.test.ts` runs them on the app's 1 mm cells (about 4 minutes)
 - `npm run typecheck`: TypeScript check
 - `npm run build`: typecheck + production build to `dist/`
 - `node reference/stl-export-reference.mjs`: regenerates the test cups in `test-prints/` and checks them
