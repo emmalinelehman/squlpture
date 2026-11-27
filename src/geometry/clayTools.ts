@@ -12,14 +12,22 @@
 //          side that the wall would end up thinner than the minimum
 //   grab   a pinch: the clay near it follows it, a little at a time
 //   palm   an open hand: a big, soft push that also smooths
+//   smooth a finger lying flat on the surface (its pad, not its tip), a flat hand, or any
+//          contact while F is held: evens out bumps under it and keeps the overall shape.
+//          It never shrinks the form (the clay it takes off bumps fills the hollows) and
+//          never takes clay off a wall that is at the minimum thickness.
+//   squash an open palm pressed down onto the top makes the whole form shorter and wider;
+//          two palms pressed in from the sides make it narrower and taller. The volume is
+//          kept. The form is shown scaled while the hands press, and the clay is resampled
+//          once when they let go.
 //
 // Changes are gentle: one pass of the wheel moves the surface part of the way, and repeated
 // passes build it up. A contact first seen inside the clay, one that is far inside it, or one
 // moving fast (a hand passing in front of the form) does nothing.
 
-import { ISO, commitDense, denseView, densityAt, fixBed, gridI, gridJ, gridK, type Clay, type DenseClay, type SampleBox } from './clay';
+import { ISO, clayBounds, commitDense, denseView, densityAt, fixBed, gridI, gridJ, gridK, type Clay, type DenseClay, type SampleBox } from './clay';
 
-export type ToolKind = 'push' | 'scoop' | 'grab' | 'palm';
+export type ToolKind = 'push' | 'scoop' | 'grab' | 'palm' | 'smooth';
 
 export type ClayContact = {
   /** stable across frames, e.g. "left-8", "right-pinch", "mouse" */
@@ -32,6 +40,10 @@ export type ClayContact = {
   radiusMm?: number;
   /** acts from the first frame even if it starts inside the clay (the mouse) */
   trusted?: boolean;
+  /** which way the finger (or, for a palm, the hand) points on the axis plane, unit (x
+   *  across, y up). A push or palm whose direction lies along the surface is a pad, not a
+   *  tip: it smooths. Without it the contact is a tip. */
+  dir?: [number, number];
 };
 
 export type ClayParams = {
@@ -52,8 +64,20 @@ export type ClayParams = {
   volume: number;
   /** per second: smoothing where a finger pushes */
   smooth: number;
-  /** thinnest wall a scoop leaves, mm (default two cells, the least the grid holds well) */
+  /** thinnest wall a scoop leaves and smoothing keeps, mm (default two cells, the least the
+   *  grid holds well) */
   wallMinMm?: number;
+  /** radius a flat finger smooths, mm (a flat hand smooths its palm radius) */
+  flatMm?: number;
+  /** how fast smoothing works: 1 evens out a bump about 2 mm across in a second, 4 one about
+   *  4 mm across */
+  flatSmooth?: number;
+  /** a finger within this many degrees of the surface is lying flat on it */
+  flatAngleDeg?: number;
+  /** the fastest a squash moves the top (or the sides), mm/s */
+  squashSpeed?: number;
+  /** 0..1: how much of the volume a squash keeps (1: shorter means as much wider) */
+  squashVolume?: number;
 };
 
 export type ContactState = 'idle' | 'free' | 'grab';
@@ -70,6 +94,12 @@ type Memory = {
   touchAt: [number, number] | null;
   /** it changed the clay in the previous frame */
   touching: boolean;
+  /** a push or palm that lies flat on the surface (it smooths); kept with some slack, so it
+   *  does not flicker between smoothing and pushing at the limit angle */
+  flat: boolean;
+  /** smoothing passes owed from earlier frames (a fraction of one), and passes done */
+  owed: number;
+  passes: number;
   /** when it moved to where it is now, ms. Hand contacts move only when a tracking sample
    *  arrives, so its speed is measured over the time between samples, not one frame. */
   movedMs: number;
@@ -106,6 +136,27 @@ export const PALM_RATE = 1 / 3;
  *  (squeezing cones the form up; pushing a wall in lifts the rim). Slower, a touch sweeps
  *  the arc the clay turns through; stopped, it shapes one spot. */
 export const THROW_MIN_RAD_S = 1;
+/** A flat finger smooths when its landmark is within this of the surface, mm (half a finger:
+ *  the landmark is in the middle of it). */
+export const FLAT_REACH_MM = 4;
+/** Defaults of the smoothing and squash values (the app passes its tuning). */
+export const FLAT_MM = 9, FLAT_SMOOTH = 4, FLAT_ANGLE_DEG = 30, SQUASH_SPEED = 80, SQUASH_VOLUME = 1;
+/** Smoothing passes per second at speed 1, and the most in one frame. */
+const POLISH_PASSES_S = 15, POLISH_MAX_PASSES = 4;
+/** Every other smoothing pass blends each sample with its neighbors this far away, mm (the
+ *  others with the next ones), so smoothing works as fast on fine cells as on coarse ones. */
+const POLISH_REACH_MM = 2;
+/** Under a pad on a stopped form, the clay smoothing takes off a bump is spread this much
+ *  wider than the pad, mm: kept under the pad it would stay as a low mound. */
+const POLISH_SPREAD_MM = 8;
+/** One squash makes the form at most this much shorter (or narrower): past it walls and
+ *  floors thin out fast. Let go and press again to go further. */
+export const SQUASH_MIN = 0.5;
+/** A palm this far back out past where it has pressed the clay to has let go, mm. */
+const SQUASH_RELEASE_MM = 15;
+/** A palm starts a squash only while its center is no deeper than this past the surface it
+ *  came through, mm: deeper, it is a hand in front of the form. */
+const SQUASH_REACH_MM = 15;
 /** How far out from a downward press the displaced clay rises, as a rim around it, mm. */
 const RIM_REACH_MM = 30;
 /** How deep behind a pushed surface the clay moves as a whole (so a wall bends instead of
@@ -158,6 +209,18 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
   const cos = Math.cos(angle), sin = Math.sin(angle);
 
   const wallMin = params.wallMinMm ?? 2 * clay.cell;
+  const flatMm = params.flatMm ?? FLAT_MM, flatSmooth = params.flatSmooth ?? FLAT_SMOOTH, flatAngle = params.flatAngleDeg ?? FLAT_ANGLE_DEG;
+  // squash first: while one is open the hands hold the whole form and nothing else shapes it
+  const quiet = new Set<string>();
+  if (squash(target, clay, ed, contacts, memory, opts, frame, quiet)) {
+    const d = frame.dirty;
+    if (d) {
+      fixBed(clay, d.i0 - 1, d.i1 + 1, d.k0 - 1, d.k1 + 1);
+      frame.bricks = commitDense(target, { i0: d.i0 - 1, j0: 0, k0: d.k0 - 1, i1: d.i1 + 1, j1: d.j1, k1: d.k1 + 1 });
+    }
+    frame.removedMm3 = (ed.removed / 255) * clay.cell ** 3;
+    return frame;
+  }
   const throwing = dt > 0 && Math.abs(turn) / dt > THROW_MIN_RAD_S;
   /** clay displaced while throwing, put back on the up-facing surface after all contacts */
   const rise = { yMin: Infinity, rhoMin: Infinity, rhoMax: 0, density: 0 };
@@ -169,7 +232,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     const same = !!m && (m.kind === c.kind || (m.kind !== 'grab' && c.kind !== 'grab'));
     const prev = m && same && nowMs - m.seenMs <= CLAY_FORGET_MS ? m : null;
     const lx = c.x * cos, lz = c.x * sin; // the contact in the clay's frame
-    const r = c.radiusMm ?? (c.kind === 'scoop' ? params.scoopMm : c.kind === 'palm' ? params.palmMm : c.kind === 'grab' ? params.grabMm : params.fingerMm);
+    const r = c.radiusMm ?? (c.kind === 'scoop' ? params.scoopMm : c.kind === 'palm' ? params.palmMm : c.kind === 'grab' ? params.grabMm : c.kind === 'smooth' ? flatMm : params.fingerMm);
     // speed over the time since the previous position: a contact that holds between tracking
     // samples and then jumps has moved at jump / sample interval, not jump / frame
     const moved = !!prev && (c.x !== prev.x || c.y !== prev.y);
@@ -185,6 +248,8 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     let dir = prev?.dir ?? null;
     let touchAt = prev?.touchAt ?? null;
     let touching = prev?.touching ?? false;
+    let flat = c.kind === 'smooth';
+    let at: Probe | null = null;
     if (c.kind === 'grab') {
       // a pinch grabs if it starts on or near clay; otherwise it waits until it is released
       state = prev ? prev.state : ed.anyClayNear(lx, c.y, lz, r) ? 'grab' : 'idle';
@@ -201,11 +266,27 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
       // A hand that appears over the form, fingertips on the outline, does nothing yet.
       const clear = !p.inside && p.sd === null;
       state = p.deep ? 'idle' : wasFree || c.trusted || clear ? 'free' : 'idle';
+      at = p;
+      // a pad or a tip? The finger's direction against the surface's, both on the axis plane
+      if (!flat && c.dir && (c.kind === 'push' || c.kind === 'palm')) {
+        flat = prev?.flat ?? false;
+        // (a finger already pushing keeps the direction it first pressed in: the dent it makes
+        // turns the surface under it, which must not turn it into a pad)
+        const nx = dir ? dir[0] * (Math.sign(c.x) || 1) : p.n[0] * cos + p.n[2] * sin, ny = dir ? dir[1] : p.n[1], len = Math.hypot(nx, ny);
+        if (p.sd !== null && len > 0.3) {
+          // the sine of the angle between the finger and the surface; 10 degrees of slack to leave
+          const across = Math.abs(c.dir[0] * nx + c.dir[1] * ny) / len;
+          flat = across < Math.sin(((flatAngle + (flat ? 10 : 0)) * Math.PI) / 180);
+        }
+      }
     }
     frame.states.set(c.id, state);
-    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs };
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs, flat, owed: prev?.owed ?? 0, passes: prev?.passes ?? 0 };
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
+    // a palm on top of the form, or one of two on its sides, squashes or does nothing: it
+    // never dents (see squash)
+    if (c.kind === 'palm' && !flat && (quiet.has(c.id) || (at !== null && at.sd !== null && at.n[1] < -0.7))) continue;
 
     const before = ed.writes;
     if (state === 'grab') {
@@ -219,6 +300,21 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
       ed.drag(ax * cos, ay, ax * sin, r, dx * cos, dy, dx * sin);
       mem.ax = ax + dx;
       mem.ay = ay + dy;
+    } else if (flat) {
+      // smoothing: under the pad, or the whole ring at its height on a spinning wheel
+      const p = at!;
+      if (p.sd === null || p.deep || p.sd > FLAT_REACH_MM) continue;
+      const passes = Math.min(POLISH_MAX_PASSES, mem.owed + POLISH_PASSES_S * flatSmooth * dt);
+      const whole = Math.floor(passes);
+      mem.owed = passes - whole;
+      const sx = lx + p.n[0] * p.sd, sy = c.y + p.n[1] * p.sd, sz = lz + p.n[2] * p.sd;
+      const pad = c.radiusMm ?? (c.kind === 'palm' ? params.palmMm : flatMm);
+      for (let n = 0; n < whole; n++) {
+        // alternate a wide blend (about 2 mm, whatever the cell size) with a fine one
+        const stride = (mem.passes++ & 1) === 0 ? Math.max(1, Math.round(POLISH_REACH_MM / clay.cell)) : 1;
+        if (throwing) ed.polishRing(Math.hypot(sx, sz), sy, pad, wallMin, stride);
+        else ed.polishSpot(sx, sy, sz, pad, wallMin, stride);
+      }
     } else if (throwing && c.kind !== 'scoop') {
       // throwing: the whole ring at this height answers at once
       const rr = Math.hypot(lx, lz) || 1;
@@ -297,8 +393,9 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     if (ed.writes > before) {
       frame.acting.add(c.id);
       mem.touching = true;
-      // moving clay (push, palm, pinch) resamples it, which blurs; a scoop only removes clay
-      if (c.kind !== 'scoop') ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
+      // moving clay (push, palm, pinch) resamples it, which blurs; a scoop only removes clay,
+      // and smoothing restores its own ramp
+      if (c.kind !== 'scoop' && !flat) ed.sharpen(lx, c.y, lz, r * 2.2 + PUSH_DEPTH_MM);
     }
   }
   if (rings.length) {
@@ -327,6 +424,115 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
   frame.removedMm3 = (ed.removed / 255) * clay.cell ** 3;
   return frame;
 }
+
+/** A squash in progress: which palms hold the form, what it measured when they took hold, and
+ *  how far they have pressed. Kept per contact memory (one per sculpting session). */
+type SquashSession = {
+  mode: 'down' | 'squeeze';
+  ids: string[];
+  /** down: the height of the top under the palm when it took hold; squeeze: the width of the
+   *  form between the palms, mm */
+  size0: number;
+  /** how much of that is left, SQUASH_MIN..1; it only goes down */
+  s: number;
+  /** the least s that keeps the form inside the working volume */
+  min: number;
+  seenMs: number;
+};
+const squashes = new WeakMap<ClayMemory, SquashSession>();
+
+/** The form's scaling for a squash pressed to `s`: volume kept by the given amount. */
+export function squashScale(mode: 'down' | 'squeeze', s: number, volume: number): SquashScale {
+  return mode === 'down' ? { y: s, xz: s ** (-volume / 2) } : { y: s ** (-2 * volume), xz: s };
+}
+
+/** Squash: start, continue or end one. Returns true while one is open (or ended this
+ *  frame): the frame is then done, no other tool runs. `quiet`: palms that must not push
+ *  this frame because they are placed for a squeeze. */
+function squash(target: Clay, clay: DenseClay, ed: Editor, contacts: ClayContact[], memory: ClayMemory, opts: SculptOptions, frame: SculptFrame, quiet: Set<string>): boolean {
+  const { dt, nowMs, angle, params } = opts;
+  const volume = params.squashVolume ?? SQUASH_VOLUME, speed = params.squashSpeed ?? SQUASH_SPEED;
+  const palms = contacts.filter(c => c.kind === 'palm');
+  let ses = squashes.get(memory) ?? null;
+  if (!ses && palms.length === 0) return false;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  /** the height of the top of the clay on the axis plane at x, mm (0: none) */
+  const topAt = (x: number): number => {
+    for (let y = sampleTop(clay); y > 0; y -= clay.cell / 2) if (densityAt(clay, x * cos, y, x * sin) > ISO) return y + clay.cell / 4;
+    return 0;
+  };
+  /** how far out the clay reaches on the axis plane at height y, to the side `sign`, mm (0: none) */
+  const sideAt = (y: number, sign: number): number => {
+    for (let x = ((clay.nx - 1) / 2) * clay.cell; x > 0; x -= clay.cell / 2) if (densityAt(clay, sign * x * cos, y, sign * x * sin) > ISO) return x + clay.cell / 4;
+    return 0;
+  };
+
+  if (!ses) {
+    // a palm that has been clear of the clay (or is the mouse) may take hold
+    const free = palms.filter(c => memory.get(c.id)?.state === 'free');
+    const b = free.length ? clayBounds(target) : null;
+    if (!b) return false;
+    const box = { height: b.max[1], radius: Math.max(-b.min[0], b.max[0], -b.min[2], b.max[2]) };
+    const room = (clay.nx - 1) / 2 * clay.cell - 3 * clay.cell, roomY = sampleTop(clay) - 3 * clay.cell;
+    // pressed down onto the top: its center has come through the top under it
+    for (const c of free) {
+      const top = topAt(c.x), was = memory.get(c.id)!, wasTop = topAt(was.x);
+      if (top <= 0 || c.y >= top || c.y < top - SQUASH_REACH_MM) continue;
+      if (wasTop <= 0 || was.y < wasTop - 2) continue; // it came in from the side, not down through the top
+      const widest = room / box.radius; // the widest the form may get
+      ses = { mode: 'down', ids: [c.id], size0: top, s: 1, min: Math.max(SQUASH_MIN, volume > 0 ? widest ** (-2 / volume) : 0), seenMs: nowMs };
+      break;
+    }
+    // two palms on opposite sides, at about the same height
+    if (!ses) {
+      const L = free.find(c => c.x < 0), R = free.find(c => c.x > 0);
+      if (L && R && Math.abs(L.y - R.y) < 40 && Math.min(L.y, R.y) > 0 && Math.max(L.y, R.y) < box.height) {
+        const xl = sideAt(L.y, -1), xr = sideAt(R.y, 1), pr = params.palmMm;
+        if (xl > 0 && xr > 0 && -L.x < xl + 2 * pr && R.x < xr + 2 * pr) {
+          quiet.add(L.id); quiet.add(R.id); // placed for a squeeze: they don't push
+          if (-L.x < xl && R.x < xr && -L.x > xl - SQUASH_REACH_MM && R.x > xr - SQUASH_REACH_MM) {
+            const tallest = roomY / box.height;
+            ses = { mode: 'squeeze', ids: [L.id, R.id], size0: xl + xr, s: 1, min: Math.max(SQUASH_MIN, volume > 0 ? tallest ** (-1 / (2 * volume)) : 0), seenMs: nowMs };
+          }
+        }
+      }
+    }
+    if (!ses) return false;
+    squashes.set(memory, ses);
+  }
+
+  // the palms that hold the form, where they are now
+  const held = ses.ids.map(id => palms.find(c => c.id === id));
+  let done = false;
+  if (held.every(c => c)) {
+    ses.seenMs = nowMs;
+    const size = ses.mode === 'down' ? held[0]!.y : Math.abs(held[1]!.x - held[0]!.x);
+    // let go: back out past where the clay has got to
+    if (size > ses.size0 * ses.s + SQUASH_RELEASE_MM * (ses.mode === 'down' ? 1 : 2)) done = true;
+    else if (dt > 0) ses.s = Math.max(ses.min, Math.min(ses.s, size / ses.size0), ses.s - (speed * dt) / ses.size0);
+  } else if (nowMs - ses.seenMs > CLAY_FORGET_MS) done = true;
+
+  const scale = squashScale(ses.mode, ses.s, volume);
+  for (const c of contacts) frame.states.set(c.id, ses.ids.includes(c.id) ? 'free' : 'idle');
+  if (!done) {
+    frame.squash = scale;
+    if (ses.s < 1) for (const id of ses.ids) frame.acting.add(id);
+    for (const c of held) if (c) { const m = memory.get(c.id); if (m) { m.seenMs = nowMs; m.x = c.x; m.y = c.y; } }
+    return true;
+  }
+  squashes.delete(memory);
+  // every contact starts over: after the form changed size under them, one that is inside it
+  // must come out before it shapes anything
+  memory.clear();
+  if (ses.s < 1 - 1e-3) {
+    ed.rescale(scale.xz, scale.y);
+    frame.baked = scale;
+  }
+  return true;
+}
+
+/** the height of the highest sample that may hold clay, mm */
+const sampleTop = (c: DenseClay) => (c.ny - 2 - 0.5) * c.cell;
 
 /** Clay this thin behind a pushed surface is a wall, which must bend rather than be poked, mm. */
 const THIN_WALL_MM = 8;
@@ -443,6 +649,8 @@ let skin = new Int32Array(0);
 /** ringPushes(): per-sample move out and up (mm), smoothing, and the samples that moved */
 let dispR = new Float32Array(0), dispY = new Float32Array(0), dispS = new Float32Array(0), moved = new Int32Array(0);
 let movedI = new Int16Array(0), movedJ = new Int16Array(0), movedK = new Int16Array(0);
+/** polish(): each listed sample's blend weight and its share of the volume given back */
+let listW = new Float32Array(0), listG = new Float32Array(0);
 
 /** The operations on the grid. Never writes the outermost samples (they stay air, which keeps
  *  the surface closed) and tracks what changed. */
@@ -771,6 +979,163 @@ class Editor {
       if (slope >= G) continue;
       const f = Math.min(1.5, G / Math.max(slope, 1));
       this.set(i, j, k, Math.round(ISO + (v - ISO) * f));
+    }
+  }
+
+  /** One pass of smoothing under a pad: the samples within r of a surface point are blended,
+   *  and what that takes off (or adds) is spread over a somewhat wider patch. */
+  polishSpot(x: number, y: number, z: number, r: number, wallMin: number, stride: number): void {
+    const c = this.clay, rg = r + POLISH_SPREAD_MM, [i0, i1, j0, j1, k0, k1] = this.box(x, y, z, rg);
+    const fi = gridI(c, x), fj = gridJ(c, y), fk = gridK(c, z);
+    this.listStart();
+    for (let k = k0; k <= k1; k++) for (let j = Math.max(2, j0); j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const d = this.dist(i, j, k, fi, fj, fk);
+      if (d < rg) this.listAdd(i, j, k, d < r ? 1 - d / r : 0, Math.min(1, 2 * (1 - d / rg)));
+    }
+    this.polish(wallMin, stride);
+  }
+
+  /** One pass of smoothing for a whole ring (the wheel is spinning): the samples within r of
+   *  the circle at distance rc from the axis and height yc. */
+  polishRing(rc: number, yc: number, r: number, wallMin: number, stride: number): void {
+    const c = this.clay, cell = c.cell;
+    const cols = this.annulus(rc - r, rc + r);
+    const j0 = Math.max(2, Math.floor(gridJ(c, yc - r))), j1 = Math.min(c.ny - 2, Math.ceil(gridJ(c, yc + r)));
+    this.listStart();
+    for (let m = 0; m < cols; m++) {
+      const dr = colRho[m] - rc;
+      for (let j = j0; j <= j1; j++) {
+        const dy = (j - 0.5) * cell - yc, d = Math.sqrt(dr * dr + dy * dy);
+        if (d < r) this.listAdd(colI[m], j, colK[m], 1 - d / r, Math.min(1, 2 * (1 - d / r)));
+      }
+    }
+    this.polish(wallMin, stride);
+  }
+
+  private listCount = 0;
+  private lb: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  private listStart(): void {
+    const size = this.D.length;
+    if (moved.length !== size) { moved = new Int32Array(size); movedI = new Int16Array(size); movedJ = new Int16Array(size); movedK = new Int16Array(size); }
+    if (listW.length !== size) { listW = new Float32Array(size); listG = new Float32Array(size); }
+    this.listCount = 0;
+    this.lb = [this.clay.nx, 0, this.clay.ny, 0, this.clay.nz, 0];
+  }
+  /** `w`: how much the sample is blended, 0..1; `g`: its share of the volume given back */
+  private listAdd(i: number, j: number, k: number, w: number, g: number): void {
+    const q = this.listCount++, b = this.lb;
+    moved[q] = i + this.sy * j + this.sz * k; movedI[q] = i; movedJ[q] = j; movedK[q] = k; listW[q] = w; listG[q] = g;
+    if (i < b[0]) b[0] = i; if (i > b[1]) b[1] = i; if (j < b[2]) b[2] = j; if (j > b[3]) b[3] = j; if (k < b[4]) b[4] = k; if (k > b[5]) b[5] = k;
+  }
+
+  /** Smooth the listed samples: blend each toward the average of its neighbors (`stride`
+   *  samples away), which lowers bumps and fills hollows. Then restore the ramp, which the
+   *  blend widens, and give back what the blend took: the density lost (or gained) over the
+   *  list is spread over its surface samples, so the form does not shrink. Clay is never
+   *  taken off where less than wallMin of it lies behind the surface. */
+  private polish(wallMin: number, stride: number): void {
+    const count = this.listCount;
+    if (!count) return;
+    const c = this.clay, D = this.D, sy = this.sy, sz = this.sz, cell = c.cell, b = this.lb;
+    const ox = -((c.nx - 1) / 2) * cell, oy = -0.5 * cell, oz = -((c.nz - 1) / 2) * cell;
+    const behind = wallMin + cell;
+    /** the wall is at the minimum here: no clay `behind` mm in from this sample */
+    const thin = (src: Uint8Array, o: number, i: number, j: number, k: number): boolean => {
+      const gx = src[o + 1] - src[o - 1], gy = src[o + sy] - src[o - sy], gz = src[o + sz] - src[o - sz];
+      const len = Math.sqrt(gx * gx + gy * gy + gz * gz);
+      if (len < 8) return false; // no surface near
+      const t = behind / len;
+      return densityAt(c, ox + i * cell + gx * t, oy + j * cell + gy * t, oz + k * cell + gz * t) <= ISO;
+    };
+    let before = 0;
+    for (let q = 0; q < count; q++) before += D[moved[q]];
+    // 1. the blend
+    let src = this.snapshot(b[0], b[1], b[2], b[3], b[4], b[5], stride);
+    const di = stride, dj = stride * sy, dk = stride * sz, nx = c.nx, ny = c.ny, nz = c.nz;
+    for (let q = 0; q < count; q++) {
+      if (listW[q] <= 0) continue;
+      const o = moved[q], v = src[o], i = movedI[q], j = movedJ[q], k = movedK[q];
+      if (i < stride || j < stride || k < stride || i >= nx - stride || j >= ny - stride || k >= nz - stride) continue;
+      const sum = src[o - di] + src[o + di] + src[o - dj] + src[o + dj] + src[o - dk] + src[o + dk];
+      if ((v === 0 && sum === 0) || (v === 255 && sum === 1530)) continue;
+      const nv = Math.round(v + ((v * 2 + sum) / 8 - v) * listW[q]);
+      if (nv === v || (nv < v && thin(src, o, movedI[q], movedJ[q], movedK[q]))) continue;
+      this.set(movedI[q], movedJ[q], movedK[q], nv);
+    }
+    // 2. back to a clean ramp, the surface staying where the blend put it. All of it, the
+    // faint ends too: left alone they would pile up outside the surface as a haze that
+    // counts as clay but is not, and the surface would creep inward under the pad.
+    for (let pass = 0; pass < 2; pass++) {
+      src = this.snapshot(b[0], b[1], b[2], b[3], b[4], b[5], 1);
+      for (let q = 0; q < count; q++) {
+        const o = moved[q], v = src[o];
+        if (v === 0 || v === 255) continue;
+        const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
+        const slope = Math.sqrt(gx * gx + gy * gy + gz * gz), G = cleanSlope(v);
+        if (slope >= G) continue;
+        const f = 1 + (Math.min(1.5, G / Math.max(slope, 1)) - 1) * Math.min(1, listG[q] * 4); // fading out at the edge of the patch
+        const nv = Math.round(ISO + (v - ISO) * f);
+        if (nv < v && thin(src, o, movedI[q], movedJ[q], movedK[q])) continue;
+        this.set(movedI[q], movedJ[q], movedK[q], nv);
+      }
+    }
+    // 3. the volume: with clean ramps before and after, the density summed over the pad is
+    // the clay under it. Move the surface out (or in) evenly by what the blend took (or added).
+    let after = 0, ramp = 0;
+    for (let q = 0; q < count; q++) { const v = D[moved[q]]; after += v; if (v > 0 && v < 255) ramp += listG[q]; }
+    const give = ramp > 0 ? Math.max(-48, Math.min(48, (before - after) / ramp)) : 0;
+    if (Math.abs(give) < 0.05) return;
+    src = this.snapshot(b[0], b[1], b[2], b[3], b[4], b[5], 1);
+    let carry = 0; // the fractions rounding drops, passed on to the next sample
+    for (let q = 0; q < count; q++) {
+      const o = moved[q], v = src[o];
+      if (v === 0 || v === 255) continue;
+      if (give < 0 && thin(src, o, movedI[q], movedJ[q], movedK[q])) continue;
+      const want = give * listG[q] + carry, add = Math.round(want);
+      carry = want - add;
+      if (add !== 0) this.set(movedI[q], movedJ[q], movedK[q], v + add);
+    }
+  }
+
+  /** Squash: the whole form scaled by `sxz` out from the axis and `sy` up from the bed. Every
+   *  sample is read from where it came from in a copy of the clay as it was; then the ramp,
+   *  which stretching widens, is restored. */
+  rescale(sxz: number, sy: number): void {
+    const c = this.clay, D = this.D;
+    const src = D.slice();
+    const ci = (c.nx - 1) / 2, ck = (c.nz - 1) / 2;
+    // the samples that hold clay now, and where they go
+    let i0 = c.nx, i1 = 0, j0 = c.ny, j1 = 0, k0 = c.nz, k1 = 0, n = 0;
+    for (let k = 0; k < c.nz; k++) for (let j = 0; j < c.ny; j++) for (let i = 0; i < c.nx; i++, n++) {
+      if (D[n] === 0) continue;
+      if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j; if (k < k0) k0 = k; if (k > k1) k1 = k;
+    }
+    if (i1 < i0) return;
+    const grow = (lo: number, hi: number, mid: number, f: number, max: number): [number, number] =>
+      [Math.max(1, Math.floor(Math.min(lo, mid + (lo - mid) * f)) - 1), Math.min(max, Math.ceil(Math.max(hi, mid + (hi - mid) * f)) + 1)];
+    const [a0, a1] = grow(i0, i1, ci, sxz, c.nx - 2), [b0, b1] = grow(Math.max(1, j0), j1, 0.5, sy, c.ny - 2), [c0, c1] = grow(k0, k1, ck, sxz, c.nz - 2);
+    for (let k = c0; k <= c1; k++) for (let j = b0; j <= b1; j++) {
+      const fj = (j - 0.5) / sy + 0.5, fk = (k - ck) / sxz + ck;
+      for (let i = a0; i <= a1; i++) {
+        const v = Math.round(this.sample(src, (i - ci) / sxz + ci, fj, fk));
+        if (v !== D[i + this.sy * j + this.sz * k]) this.set(i, j, k, v);
+      }
+    }
+    // the ramp is up to 1 / min(sxz, sy) wider where the form was stretched: restore it
+    for (let pass = 0; pass < 3; pass++) this.sharpenBox(a0, a1, b0, b1, c0, c1);
+  }
+
+  /** sharpen() over a box of samples. */
+  private sharpenBox(i0: number, i1: number, j0: number, j1: number, k0: number, k1: number): void {
+    const sy = this.sy, sz = this.sz;
+    const src = this.snapshot(i0, i1, j0, j1, k0, k1, 1);
+    for (let k = k0; k <= k1; k++) for (let j = Math.max(2, j0); j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const o = i + sy * j + sz * k, v = src[o];
+      if (v < 16 || v > 239) continue;
+      const gx = (src[o + 1] - src[o - 1]) / 2, gy = (src[o + sy] - src[o - sy]) / 2, gz = (src[o + sz] - src[o - sz]) / 2;
+      const slope = Math.sqrt(gx * gx + gy * gy + gz * gz), G = cleanSlope(v);
+      if (slope >= G) continue;
+      this.set(i, j, k, Math.round(ISO + (v - ISO) * Math.min(1.5, G / Math.max(slope, 1))));
     }
   }
 

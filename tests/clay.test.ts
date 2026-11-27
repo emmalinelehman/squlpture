@@ -324,19 +324,6 @@ describe('sculpting: it feels like clay (the default strength)', () => {
     expect(claysEqual(near, lump)).toBe(true);
   });
 
-  it('an open palm presses the top down over a fraction of a second, not all at once', () => {
-    const top = topAt(lump, 0, 0);
-    // the palm comes down to 8 mm into the top (its 22 mm radius reaches 30 mm below its center)
-    const path: Frame[] = [[c('a', 'palm', 0, 150)]];
-    for (let y = 140; y >= top + 14; y -= 4) path.push([c('a', 'palm', 0, y)]);
-    const after = (frames: number) => topAt(run(lump, [...path, ...repeat([c('a', 'palm', 0, top + 14)], frames)], FEEL).clay, 0, 0);
-    const [arrived, eighth, two] = [0, 4, 60].map(f => top - after(f));
-    expect(arrived).toBeLessThan(5); // not all at once on arrival (8 mm reach)
-    expect(eighth).toBeGreaterThan(arrived); // it keeps giving
-    expect(two).toBeGreaterThan(7); // and gets there
-    expect(two).toBeLessThan(9);
-  });
-
   it('on a stopped form, the dent follows a finger pressing in at 60 mm/s within a few mm', () => {
     const R0 = outerR(lump, 0, 35);
     const frames: Frame[] = [[c('a', 'push', R0 + 10, 35)], ...Array.from({ length: 10 }, (_, k) => [c('a', 'push', R0 + 8 - 2 * k, 35)])];
@@ -450,18 +437,6 @@ describe('sculpting: scoop, grab, palm', () => {
     expect(claysEqual(r.clay, lump)).toBe(true);
   });
 
-  it('an open palm from above presses the top down and the clay spreads instead of vanishing', () => {
-    const top = topAt(lump, 0, 0);
-    const path: Frame[] = [[c('a', 'palm', 0, 150)]];
-    for (let y = 140; y >= top + 18; y -= 2) path.push([c('a', 'palm', 0, y)]);
-    const frames = [...path, ...repeat([c('a', 'palm', 0, top + 14)], 150)];
-    const kept = run(lump, frames, { volume: 1, smooth: 2 }).clay;
-    expect(topAt(kept, 0, 0)).toBeLessThan(top - 4);
-    expect(Math.abs(clayVolume(kept) / clayVolume(lump) - 1)).toBeLessThan(0.02);
-    flatBase(kept);
-    expectSound(kept);
-  });
-
   it('nothing happens without contacts, and time standing still changes nothing', () => {
     expect(run(lump, repeat([], 10)).last.changed).toBe(false);
     const clay = cloneClay(lump), mem: ClayMemory = new Map();
@@ -471,23 +446,25 @@ describe('sculpting: scoop, grab, palm', () => {
 });
 
 describe('every sculpted form exports as a closed solid', () => {
-  it.each([[1, 8], [2, 8], [3, 8], [4, 8], [5, 20], [6, 20], [7, 20], [8, 20]])('random session #%i at strength %i (both hands, all tools, wheel on and off)', (seed, strength) => {
+  it.each([[1, 8], [2, 8], [3, 8], [4, 8], [5, 20], [6, 20], [7, 20], [8, 20]])('random session #%i at strength %i (both hands, all tools, flat fingers and squashes, wheel on and off)', (seed, strength) => {
     let x = seed * 7919;
     const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-    const kinds: ClayContact['kind'][] = ['push', 'push', 'scoop', 'grab', 'palm'];
+    const kinds: ClayContact['kind'][] = ['push', 'push', 'scoop', 'grab', 'palm', 'palm', 'smooth'];
     const start = seed % 2 ? lump : preset('cup', 'hollow');
     const clay = cloneClay(start);
     const memory: ClayMemory = new Map();
     const params: ClayParams = { ...P, strength, volume: 0.6, smooth: 1.5 };
     let angle = 0;
-    const pos = [0, 1, 2].map(() => ({ x: rnd() * 160 - 80, y: rnd() * 120, kind: kinds[Math.floor(rnd() * 5)] }));
+    const pos = [0, 1, 2].map(() => ({ x: rnd() * 160 - 80, y: rnd() * 120, kind: kinds[Math.floor(rnd() * kinds.length)] }));
     for (let f = 0; f < 300; f++) {
       const prevAngle = angle;
       if (f % 100 < 60) angle = (angle + 0.1) % (2 * Math.PI); // spinning, then stopped
       const contacts: ClayContact[] = pos.map((p, i) => {
-        if (rnd() < 0.03) { p.x = rnd() * 160 - 80; p.y = rnd() * 120; p.kind = kinds[Math.floor(rnd() * 5)]; } // jump
+        if (rnd() < 0.03) { p.x = rnd() * 160 - 80; p.y = rnd() * 120; p.kind = kinds[Math.floor(rnd() * kinds.length)]; } // jump
         p.x += rnd() * 4 - 2; p.y += rnd() * 4 - 2;
-        return { id: `c${i}`, kind: p.kind, x: p.x, y: p.y, trusted: rnd() < 0.2 };
+        // some fingers lie flat (they smooth); palms press the top and the sides (squash)
+        const a = rnd() * 6.283, dir: [number, number] | undefined = rnd() < 0.5 ? [Math.cos(a), Math.sin(a)] : undefined;
+        return { id: `c${i}`, kind: p.kind, x: p.x, y: p.y, trusted: rnd() < 0.2, dir };
       });
       sculpt(clay, contacts, memory, { dt: DT, nowMs: f * 33, angle, prevAngle, params });
     }
