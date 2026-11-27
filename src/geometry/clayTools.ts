@@ -97,6 +97,8 @@ type Memory = {
   /** a push or palm that lies flat on the surface (it smooths); kept with some slack, so it
    *  does not flicker between smoothing and pushing at the limit angle */
   flat: boolean;
+  /** it is on or in the clay (within its own reach of the surface) since it last was clear */
+  landed: boolean;
   /** smoothing passes owed from earlier frames (a fraction of one), and passes done */
   owed: number;
   passes: number;
@@ -252,6 +254,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     let touchAt = prev?.touchAt ?? null;
     let touching = prev?.touching ?? false;
     let flat = c.kind === 'smooth';
+    let landed = false;
     let at: Probe | null = null;
     if (c.kind === 'grab') {
       // a pinch grabs if it starts on or near clay; otherwise it waits until it is released
@@ -276,15 +279,19 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
         // (a finger already pushing keeps the direction it first pressed in: the dent it makes
         // turns the surface under it, which must not turn it into a pad)
         const nx = dir ? dir[0] * (Math.sign(c.x) || 1) : p.n[0] * cos + p.n[2] * sin, ny = dir ? dir[1] : p.n[1], len = Math.hypot(nx, ny);
-        if (p.sd !== null && len > 0.3) {
+        if (c.kind === 'palm' && prev?.landed) {
+          // a palm is a pad or not from when it lands until it lifts: end on it pushes over its
+          // whole size, so a moment's misreading of the surface must not flip it mid-touch
+        } else if (p.sd !== null && len > 0.3) {
           // the sine of the angle between the finger and the surface; 10 degrees of slack to leave
           const across = Math.abs(c.dir[0] * nx + c.dir[1] * ny) / len;
           flat = across < Math.sin(((flatAngle + (flat ? 10 : 0)) * Math.PI) / 180);
         }
+        landed = p.sd !== null || p.inside;
       }
     }
     frame.states.set(c.id, state);
-    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs, flat, owed: prev?.owed ?? 0, passes: prev?.passes ?? 0 };
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs, flat, landed, owed: prev?.owed ?? 0, passes: prev?.passes ?? 0 };
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
     // a palm on top of the form, or one of two on its sides, squashes or does nothing: it

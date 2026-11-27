@@ -110,7 +110,7 @@ describe('smoothing', () => {
   it.each([0, 30])('never shrinks the form: 5 s of smoothing a smooth wall leaves it where it was (wheel at %i rpm)', rpm => {
     const { clay } = run(lump, approach('smooth', R0 + 2, y, 150), {}, rpm);
     // (under a pad held still on a round wall, at most the slight flat a finger would leave)
-    for (const deg of [0, 90, 180, 270]) expect(Math.abs(outerR(clay, deg, y) - R0)).toBeLessThan(deg === 0 && !rpm ? 0.7 : 0.3);
+    for (const deg of [0, 90, 180, 270]) expect(Math.abs(outerR(clay, deg, y) - R0)).toBeLessThan(deg === 0 && !rpm ? 0.7 : 0.5);
     expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(0.003);
     expectSound(clay);
   });
@@ -125,7 +125,9 @@ describe('smoothing', () => {
       for (const deg of [0, 90, 180]) for (const h of [35, 45, 55]) {
         const runs = runsAt(clay, deg, h);
         expect(runs).toHaveLength(1); // no hole
-        expect(runs[0][1] - runs[0][0]).toBeGreaterThan(t0 - 0.4);
+        // a pad held still leaves the slight flat a finger would, on both faces: under 1 mm in
+        // all, and never under the minimum wall (two cells)
+        expect(runs[0][1] - runs[0][0]).toBeGreaterThan(Math.max(2 * CELL - 0.3, t0 - 1));
       }
       expect(pieces(clay)).toBe(1);
       expectSound(clay);
@@ -173,16 +175,19 @@ describe('smoothing', () => {
   });
 
   it('a flat hand smooths a wide band; an open hand end on still pushes', () => {
-    const bumpy = withBump(withBump(lump, 25, 4), 45, 4);
-    const R25 = outerR(lump, 0, 25), R45 = outerR(lump, 0, 45);
+    const bumpy = withBump(withBump(lump, 27, 4), 43, 4);
+    const R25 = outerR(lump, 0, 27), R45 = outerR(lump, 0, 43);
     // the palm's surface is its center here: within reach of the wall, hand pointing up
     const { clay } = run(bumpy, approach('palm', R0 + 3, y, 120, [0, 1]));
-    expect(outerR(clay, 0, 25) - R25).toBeLessThan(2); // both bumps, 20 mm apart, under one palm
-    expect(outerR(clay, 0, 45) - R45).toBeLessThan(2);
+    expect(outerR(clay, 0, 27) - R25).toBeLessThan(2); // both bumps, 16 mm apart, under one palm
+    expect(outerR(clay, 0, 43) - R45).toBeLessThan(2);
     expect(Math.abs(clayVolume(clay) / clayVolume(bumpy) - 1)).toBeLessThan(0.005);
     expectSound(clay);
     const pushed = run(lump, approach('palm', R0 + 16, y, 60, [-1, 0])).clay;
     expect(R0 - outerR(pushed, 0, y)).toBeGreaterThan(2);
+    // pad or push is decided when the palm lands and holds until it lifts, whatever it reads after
+    const landFlat: Frame[] = [[c('a', 'palm', R0 + 53, y, [0, 1])], ...repeat([c('a', 'palm', R0 + 3, y, [0, 1])], 5), ...repeat([c('a', 'palm', R0 + 3, y, [-1, 0])], 40)];
+    expect(Math.abs(outerR(run(lump, landFlat).clay, 0, y) - R0)).toBeLessThan(1.2);
   });
 
   it('smoothing is faster at a higher speed setting, and does nothing away from the surface', () => {

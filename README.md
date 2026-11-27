@@ -83,7 +83,7 @@ Your camera stays on your device. Hand tracking (MediaPipe HandLandmarker) runs 
 
 ```
 src/
-  geometry/   pure TypeScript, no Three.js: clay grid, sculpt tools, air strokes, print solid, STL, checks
+  geometry/   pure TypeScript, no Three.js: clay brick grid, sculpt tools, air strokes, print solid, STL, checks
   tracking/   webcam, HandLandmarker, landmark smoothing, low-light check
   gestures/   pose and gesture classifier, hand roles, swipe and turntable physics
   render/     Three.js scene, materials, display mesh, video backdrop
@@ -94,6 +94,6 @@ reference/    the tested export reference and the material test page
 test-prints/  two 50 mm test cups (hollow for resin, solid for filament vase mode)
 ```
 
-Add `?debug` to the URL to show the pinch ratio and pose in the corner and expose the app as `window.squl`. `?onboarding` replays the first-run walkthrough. `?perf=off` keeps the full material even when frames run slow. Press `P` (or open with `?perf`) to record a 10-second performance report you can copy.
+Add `?debug` to the URL to show the pinch ratio and pose in the corner and expose the app as `window.squl`. `?onboarding` replays the first-run walkthrough. `?perf=off` keeps the full material even when frames run slow. `?sculpt=main` runs sculpting on the main thread instead of its worker, and `?mesh=2` draws the clay from every other sample. Press `P` (or open with `?perf`) to record a 10-second performance report you can copy.
 
 `SPEC.md` has the full plan and the reasons behind the decisions.
