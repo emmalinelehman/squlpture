@@ -6,7 +6,7 @@ Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the a
 
 ---
 
-## 0. Status (2026-11-25)
+## 0. Status (2026-11-27)
 
 Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm test` passes (232 tests), `npm run build` passes.
 
@@ -17,7 +17,16 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
 - **Air drawing** (draw mode rebuilt, section 4.5): lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke, which strokes print and why, snap to surface, and an export that merges form and strokes into one watertight solid (section 6, item 9). Tested in `tests/airStroke.test.ts` and `tests/solid.test.ts`; smoke-tested in a CPU-rendered browser with the mouse.
 - GPU safety (section 5): the graphics card reset in the app on the Intel Iris Plus Mac. While the camera runs, resolution and frame rate follow how well frames keep up (1x at 60 fps to start, at most 1.25x, down to 30 fps); cheap materials; the hand overlay draws only over the hands. Safe graphics (1x, 30 fps, hand tracking on the CPU) turns on by itself after a reset and stays on until turned off in Settings.
 
-**Now: performance by design** (`prompts/05-performance.md`, started 2026-11-25). Step 0 is done: a perf report (`P`, or `?perf`, records 10 s; `src/app/perfRecorder.ts`, `perfStats.ts`) with per-phase average and p95 (tracking detect and frame copy, sculpt, remesh, rest of update, GPU uploads, render submit, whole frame), tracking Hz by hands in view, draw calls and triangles, long tasks, GPU frame time where the browser exposes it, and the graphics settings. Baseline (2026-11-25, Iris Plus, Chrome 158, GPU delegate, 640 px input, 1x, 30 fps cap, simple resin):
+**Now: sculpting power** (`prompts/06-sculpting-power.md`, started 2026-11-27; it overrides the rest of this spec where they conflict). The order:
+0. **Tracking fast enough to feel direct.** 20 Hz or more with two hands, frames steady at 30 fps, no long tasks; why the worker's detection is twice as slow; the frame-skipping bug; fingertip prediction between samples. Stop: Emmaline sends a perf report. **Not started: on 2026-11-27 she asked for Part 1 first.**
+1. **Clay that can look great.** A sparse brick grid at 1 mm cells in a sculpt worker, smooth shading, squash (palm down on top; two palms from the sides), smoothing with a flat finger or `F`. **In progress.**
+2. **Hands as real 3D tools.** Depth from hand size with a calibration, rays from the camera through each fingertip, a glow under the fingers before they touch, finger orientation, symmetry, tool keys, stamps. Stop: test script.
+3. **Draw becomes building with clay.** A finished stroke is stamped into the clay; handles with fillets; thickness from the pinch; edit a stroke before it bakes. Stop: test script.
+4. **Looks that show off the form.** Light that shows thickness, throwing lines, contact glow, glowing hand outline.
+5. **Show it.** Print preview by layers, present mode (`V`), later AR export (ask first).
+Rules for all parts: the mesh is always valid on screen and in every export, with property tests for every new tool; every feel value is in the tuning panel; measure with the perf report (`P`) and put the numbers in the commit; push after each part.
+
+**Performance work so far** (`prompts/05-performance.md`; what is left of it is now Part 0 above). The perf report (`P`, or `?perf`, records 10 s; `src/app/perfRecorder.ts`, `perfStats.ts`) gives per-phase average and p95, tracking Hz by hands in view, draw calls and triangles, long tasks, GPU frame time and the graphics settings. Baseline (2026-11-25, Iris Plus, Chrome 158, GPU delegate, 640 px input, 1x, 30 fps cap, simple resin):
   - No hands: 30 fps (interval 33 ms avg, 45 p95), detect 21 ms at 17 Hz, no long tasks.
   - Hands up, not touching: 19 fps (interval 52 ms avg, 65 p95), detect 42 ms at 20 Hz with two hands, 3.7 long tasks/s. One-time stalls when hands first appeared: one 730 ms detection, one 465 ms render.
   - Sculpting with both hands: 21 fps (interval 47 ms avg, 63 p95), detect 40 ms at 19 Hz, remesh 8.7 ms avg (12.6 p95) at 9/s, sculpt 1.0 ms (3.5 p95), frame work 6.9 ms (18.9 p95), 7.3 long tasks/s (42% of the time), autosave 7 ms.
@@ -28,12 +37,7 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
   Left of prompts/05: Step 4 (display mesh: remesh 8 ms, 12-14 p95, at 15-20/s), Step 7 hygiene, and Steps 2, 3, 5, 6 only if a report says they are needed. Rendering is not the bottleneck; the GPU shared between the hand model and the scene is. Sculpting while measuring: remesh 8.2 ms (13.9 p95) at 20/s, sculpt 1.4-1.7 ms (4.6 p95), frame work 5.6 ms (19 p95).
   Noticed: at full rate the tracker skips a camera frame that comes a hair under 33.3 ms after the last run, which may be why it ran at 17-20 Hz rather than 30. Not changed yet.
   Ranking: (1) hand detection on the main thread, about 75% of it with two hands; every detection is a 40-60 ms long task, which is what drops frames to about 20 fps. (2) the one-time stalls when hands first appear (likely model and shader warm-up). (3) remesh and sculpt while sculpting. (4) autosave. Rendering, the camera upload and draw calls are small. Palm detection with no hands (21 ms) costs about half of tracking two hands (40 ms), not more. Each later step is measured before and after with this report.
-
-**Then: air drawing, ribbons first**
-1. Emmaline's hands-on test of draw mode with a real hand (test script in the last session's notes: wrap a ring, a ribbon band, a handle with the wheel stopped, a loose stroke and Snap, a too-thin stroke, undo, export, frame time).
-2. Open the exported form-plus-strokes STL in Bambu Studio or PrusaSlicer and in Lychee or Chitubox: one part, no repair warnings.
-3. Tune from what she finds: ribbon width and orientation, pinch start and end (pen bridging, `PEN_BRIDGE_MS`), smoothing, the live preview's look.
-4. Then likely: depth for strokes (a webcam can't see it; hand size as depth is an idea), tapering ribbon ends, ribbon width on the Draw bar instead of only in tuning.
+  Still to do from the air-drawing list, now folded into Parts 2 and 3: Emmaline's hands-on test of draw mode, the exported form-plus-strokes STL opened in a slicer, depth for strokes, tapered ends.
 
 **Open issues**
 - Throwing (section 4.3) is new and simulated only: coning the lump with two hands raises it 69 -> 78 mm at 100% of the volume; collaring a cup raises its rim 1.5 mm; opening the lump at the center makes a 27 mm hole. Not yet built: pulling up a wall between an inside and an outside finger (needs a finger inside the form, which the camera sees in front of it), rim techniques, the whole hand as the tool (prompts/04 Parts 3-4). Cost while throwing: about 2-11 ms per frame for two open hands after warm-up; the first throw of a session pays once for compiling and ~15 MB of buffers.
