@@ -46,13 +46,21 @@ function moved(a: Clay, b: Clay): { dent: number; bulge: number } {
   for (let n = 0; n < A.length; n++) { const d = fillOf(B[n]) - fillOf(A[n]); if (d < 0) dent -= d; else bulge += d; }
   return { dent: dent * a.cell ** 3, bulge: bulge * a.cell ** 3 };
 }
-/** how far the field's slope is from 1 (a true distance) next to the surface: mean and worst */
+/** how far the field's slope is from 1 (a true distance) next to the surface: mean and worst.
+ *  Samples on a crease of the distance (the middle of a narrow dent or gap, where it is as far
+ *  from one wall as from the other) are left out: there a true distance has a kink, and a
+ *  slope taken across it is less than 1 however right the values are. */
 function slopeError(clay: Clay): { mean: number; worst: number } {
   const d = toDense(clay), D = d.data, sy = d.nx, sz = d.nx * d.ny;
   let sum = 0, n = 0, worst = 0;
+  const crease = (o: number, st: number) => {
+    const f = (D[o + st] - D[o]) / UNIT, b = (D[o] - D[o - st]) / UNIT;
+    return f * b < 0 && Math.abs(f) > 0.25 && Math.abs(b) > 0.25;
+  };
   for (let k = 2; k < d.nz - 2; k++) for (let j = 4; j < d.ny - 2; j++) for (let i = 2; i < d.nx - 2; i++) {
     const o = i + sy * j + sz * k;
     if (Math.abs(D[o] - ISO) > 1.2 * UNIT) continue;
+    if (crease(o, 1) || crease(o, sy) || crease(o, sz)) continue;
     const g = Math.hypot(D[o + 1] - D[o - 1], D[o + sy] - D[o - sy], D[o + sz] - D[o - sz]) / (2 * UNIT);
     sum += Math.abs(g - 1); worst = Math.max(worst, Math.abs(g - 1)); n++;
   }
@@ -189,9 +197,11 @@ describe('a minute of shaping: no crinkles, no stairs, no clay lost', () => {
     expect(all.filter(f => f.acting.has('a')).length).toBeGreaterThan(60);
     expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(rpm ? 0.02 : 0.006);
     expectSound(clay);
-    // the worked surface is as smooth as the untouched lump, give or take: no crinkled bands
-    const rough = roughness(clay, [R0 - 6, 35, 0], 22), fresh = roughness(lump, [R0, 35, 0], 22);
-    expect(rough).toBeLessThan(fresh + (CELL >= 2 ? 2.5 : 1.5));
+    // the worked surface is as smooth as one clean press to the same depth, give or take: no
+    // crinkled bands. (Measured against the press, not the untouched lump: a groove is curved
+    // by design, and this measure counts curvature as well as crinkles.)
+    const rough = roughness(clay, [R0 - 6, 35, 0], 22), clean = roughness(run(lump, [...press(6, 40), ...REST], {}, rpm).clay, [R0 - 6, 35, 0], 22);
+    expect(rough).toBeLessThan(clean + (CELL >= 2 ? 2.5 : 1.5));
     const s = slopeError(clay);
     expect(s.mean).toBeLessThan(0.06);
   }, 120_000);

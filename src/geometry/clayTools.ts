@@ -18,6 +18,12 @@
 //   squash an open palm pressed down onto the top makes the whole form shorter and wider;
 //          two palms pressed in from the sides make it narrower and taller.
 //
+// On the spinning wheel (throwing) a push shapes the whole ring at its height, and the clay it
+// moves goes up, as on a real wheel: the groove is made without a sideways bulge, and the clay
+// above the touch rises by just as much as was pushed in, so the form gets taller as it is
+// squeezed (by the "keep volume" share). Stopped, a push dents one spot and what it pushes in
+// bulges out around the dent.
+//
 // Moving clay (push, grab, palm) never re-samples the clay frame after frame, which would
 // blur it a little each time. A touch keeps the clay as it was when it started (a snapshot)
 // and a map that says, for every sample, where in the snapshot its clay came from. Each
@@ -89,6 +95,9 @@ type Memory = {
   state: ContactState; kind: ToolKind; seenMs: number; x: number; y: number;
   /** a pinch: where the clay it holds has got to (it follows the pinch at a limited speed) */
   ax: number; ay: number;
+  /** a pinch: where the clay it holds is from the pinch itself (mm, axis plane): it takes hold
+   *  of the surface between its fingers, which need not be at its center */
+  hx?: number; hy?: number;
   /** a push: the direction it pressed in when it first touched, on the axis plane (out from
    *  the axis, up). A finger that has gone through a thin wall would find the clay behind it
    *  and push the wall back the other way: it must not. */
@@ -255,6 +264,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
   const endTouch = (): void => {
     const d = work!.deform;
     work!.deform = null;
+    d?.settle(ed); // the last of the rise, so the volume comes out right
     if (d?.box) ed.touched(redistance(clay, d.box));
   };
   const settleNow = (): void => {
@@ -275,6 +285,8 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     if (squash(target, clay, ed, contacts, memory, opts, frame, quiet, () => { endTouch(); settleNow(); })) return finish();
   }
   const throwing = dt > 0 && Math.abs(turn) / dt > THROW_MIN_RAD_S;
+  // throwing: the brush makes the groove without a bulge; the clay above rises instead (Deform)
+  const brushNu = throwing ? 0 : nu;
   /** this frame's brushes, and its edits in place (they run after the loop, edits first) */
   const ops: Op[] = [];
   const edits: { id: string; mem: Memory; run: () => SampleBox | null }[] = [];
@@ -296,7 +308,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     const passing = nowMs < passUntilMs;
     const movedMs = !prev || moved ? nowMs : prev.movedMs;
     let state: ContactState;
-    let ax = c.x, ay = c.y;
+    let ax = c.x, ay = c.y, hx = prev?.hx ?? 0, hy = prev?.hy ?? 0;
     let dir = prev?.dir ?? null;
     let touchAt = prev?.touchAt ?? null;
     let touching = prev?.touching ?? false;
@@ -307,6 +319,16 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
       // a pinch grabs if it starts on or near clay; otherwise it waits until it is released
       state = prev ? prev.state : ed.anyClayNear(lx, c.y, lz, r) ? 'grab' : 'idle';
       if (prev) { ax = prev.ax; ay = prev.ay; }
+      else if (state === 'grab') {
+        // what a pinch holds is the clay at the surface between the fingers: it moves with the
+        // pinch exactly, so pulled out and pushed back it comes back to where it was
+        const p = probe(clay, lx, c.y, lz, r, r);
+        if (p.sd !== null && Math.abs(p.sd) <= r) {
+          const sx = lx + p.n[0] * p.sd, sz = lz + p.n[2] * p.sd;
+          ax = sx * cos + sz * sin; ay = c.y + p.n[1] * p.sd;
+          hx = ax - c.x; hy = ay - c.y;
+        }
+      }
     } else {
       const deepAt = prev?.touching ? Math.max(TOUCHING_DEEP_MM, maxInsideMm(r)) : maxInsideMm(r);
       const lr = Math.hypot(lx, lz) || 1;
@@ -338,7 +360,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
       }
     }
     frame.states.set(c.id, state);
-    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs, flat, landed, rest: false, owed: prev?.owed ?? 0, passes: prev?.passes ?? 0 };
+    const mem: Memory = { state, kind: c.kind, seenMs: nowMs, x: c.x, y: c.y, ax, ay, dir, touchAt, touching, movedMs, passUntilMs, flat, landed, rest: false, hx, hy, owed: prev?.owed ?? 0, passes: prev?.passes ?? 0 };
     memory.set(c.id, mem);
     if (state === 'idle' || dt <= 0 || passing) continue;
     // a palm on top of the form, or one of two on its sides, squashes or does nothing: it
@@ -348,14 +370,14 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
     if (state === 'grab') {
       if (!prev) continue;
       // the held clay follows the pinch, at most 4 x strength mm per second
-      let dx = c.x - ax, dy = c.y - ay;
+      let dx = c.x + hx - ax, dy = c.y + hy - ay;
       const len = Math.hypot(dx, dy), max = 4 * params.strength * dt;
       if (len < 1e-3) continue;
       if (len > max) { dx *= max / len; dy *= max / len; }
       // the anchor is on the axis plane at the angle the clay is at now
       ops.push({
         id: c.id, mem, x: gridI(clay, ax * cos), y: gridJ(clay, ay), z: gridK(clay, ax * sin),
-        dx: (dx * cos) / cell, dy: dy / cell, dz: (dx * sin) / cell, k: kelvinlet((BRUSH.grab * r) / cell, nu), slab: 0,
+        dx: (dx * cos) / cell, dy: dy / cell, dz: (dx * sin) / cell, k: kelvinlet((BRUSH.grab * r) / cell, brushNu), slab: 0,
       });
       mem.ax = ax + dx;
       mem.ay = ay + dy;
@@ -426,7 +448,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
       ops.push({
         slab: wall ? (thick + 2 * cell) / cell : 0,
         id: c.id, mem, x: gridI(clay, sx), y: gridJ(clay, sy), z: gridK(clay, sz),
-        dx: p.n[0] * move, dy: p.n[1] * move, dz: p.n[2] * move, k: kelvinlet(eps / cell, nu),
+        dx: p.n[0] * move, dy: p.n[1] * move, dz: p.n[2] * move, k: kelvinlet(eps / cell, brushNu),
       });
     }
   }
@@ -443,7 +465,7 @@ export function sculpt(target: Clay, contacts: ClayContact[], memory: ClayMemory
   if (ops.length) {
     const mode = throwing ? 'ring' : 'spot';
     if (work.deform && work.deform.mode !== mode) endTouch(); // the wheel started or stopped under the touch
-    if (!work.deform) { settleNow(); work.deform = new Deform(target, clay, mode); }
+    if (!work.deform) { settleNow(); work.deform = new Deform(target, clay, mode, Math.min(1, Math.max(0, params.volume))); }
     const before = ed.writes;
     work.deform.step(ed, ops);
     if (ed.writes > before) { for (const op of ops) { frame.acting.add(op.id); op.mem.touching = true; } work.lastMs = nowMs; }
@@ -688,7 +710,21 @@ class Deform {
   private readonly nr: number;
   private readonly ringMap: Float32Array;
 
-  constructor(readonly target: Clay, private readonly clay: DenseClay, readonly mode: 'spot' | 'ring') {
+  // 'ring' (throwing): the clay above the touch rises by `lift` cells, fading in over
+  // liftReach cells above the highest ring (liftY, in cells; -1 before the first ring), so
+  // that the clay pushed in comes back as height. dV: clay gained (+) or lost (-) since the
+  // snapshot over every sample this touch wrote, in cells (fill units).
+  private lift = 0;
+  /** the part of the ring map this touch has written: r0, r1, j0, j1 (cells; empty: r1 < r0) */
+  private readonly groove = [0, -1, 0, -1];
+  private liftY = -1;
+  private liftReach = 1;
+  private dV = 0;
+  /** the snapshot's clay: its radius from the axis and its top, in cells */
+  private readonly rMax: number;
+  private readonly topJ: number;
+
+  constructor(readonly target: Clay, private readonly clay: DenseClay, readonly mode: 'spot' | 'ring', private readonly keep = 1) {
     const n = clay.data.length;
     if (snapBuf.length !== n) snapBuf = new Int16Array(n);
     snapBuf.set(clay.data);
@@ -696,6 +732,9 @@ class Deform {
     this.h = Math.max(1, Math.round(2 / clay.cell));
     this.nr = Math.ceil(Math.hypot((clay.nx - 1) / 2, (clay.nz - 1) / 2)) + 3;
     this.ringMap = mode === 'ring' ? new Float32Array(2 * this.nr * clay.ny) : new Float32Array(0);
+    const b = mode === 'ring' ? clayBounds(target) : null;
+    this.rMax = b ? Math.ceil(Math.max(-b.min[0], b.max[0], -b.min[2], b.max[2]) / clay.cell) + 2 : 0;
+    this.topJ = b ? Math.ceil(gridJ(clay, b.max[1])) + 1 : 0;
     // Bricks with nothing but air, or nothing but clay, for two bricks all round: whatever
     // clay ends up there came from the same, as long as nothing has moved further than that,
     // so their samples need no work. Most of what a brush reaches is such bricks.
@@ -828,13 +867,24 @@ class Deform {
       const x = a0 + aa - wx / h - p0i, y = b0 + bb - wy / h - p0j, z = c0 + cc - wz / h - p0k;
       let ux = wx, uy = wy, uz = wz;
       if (x >= 0 && y >= 0 && z >= 0 && x <= pw - 1 && y <= ph - 1 && z <= pd - 1 && pw > 1 && ph > 1 && pd > 1) {
+        // cubic, not linear: the map is re-sampled every step of a touch, and linear
+        // re-sampling blurs it a little each time, so a pulled tip would sag behind the pinch
         const i = Math.min(pw - 2, Math.floor(x)), j = Math.min(ph - 2, Math.floor(y)), k = Math.min(pd - 2, Math.floor(z));
-        const u = x - i, v = y - j, w = z - k;
-        for (let q = 0; q < 8; q++) {
-          const wt = (q & 1 ? u : 1 - u) * (q & 2 ? v : 1 - v) * (q & 4 ? w : 1 - w);
-          if (wt === 0) continue;
-          const po = 3 * ((i + (q & 1)) + pw * ((j + (q >> 1 & 1)) + ph * (k + (q >> 2))));
-          ux += wt * mapPrev[po]; uy += wt * mapPrev[po + 1]; uz += wt * mapPrev[po + 2];
+        cubicW(x - i, wa); cubicW(y - j, wb); cubicW(z - k, wc);
+        for (let qk = 0; qk < 4; qk++) {
+          const kk = Math.min(pd - 1, Math.max(0, k + qk - 1)), fk = wc[qk];
+          if (fk === 0) continue;
+          for (let qj = 0; qj < 4; qj++) {
+            const jj = Math.min(ph - 1, Math.max(0, j + qj - 1)), fjk = wb[qj] * fk;
+            if (fjk === 0) continue;
+            const row = pw * (jj + ph * kk);
+            for (let qi = 0; qi < 4; qi++) {
+              const wt = wa[qi] * fjk;
+              if (wt === 0) continue;
+              const po = 3 * (row + Math.min(pw - 1, Math.max(0, i + qi - 1)));
+              ux += wt * mapPrev[po]; uy += wt * mapPrev[po + 1]; uz += wt * mapPrev[po + 2];
+            }
+          }
         }
       }
       const mo = 3 * ((a0 + aa - mb.i0) + mw * ((b0 + bb - mb.j0) + mh * (c0 + cc - mb.k0)));
@@ -936,6 +986,8 @@ class Deform {
       j0 = Math.min(j0, Math.floor(op.y - op.k.reach)); j1 = Math.max(j1, Math.ceil(op.y + op.k.reach));
     }
     if (!rings.length) return;
+    // the clay above the highest ring is what rises
+    for (const g of rings) { if (g.y > this.liftY) this.liftY = g.y; if (g.k.reach > this.liftReach) this.liftReach = g.k.reach; }
     r0 = Math.max(0, r0); r1 = Math.min(nr - 2, r1); j0 = Math.max(1, j0); j1 = Math.min(ny - 2, j1);
     if (r1 < r0 || j1 < j0) return;
     // the step on a lattice about 2 mm apart, turned round as in stepSpot
@@ -974,29 +1026,137 @@ class Deform {
         M[2 * (a + nr * j) + 1] = wy + tmp3[1];
       }
     }
-    // read the clay of the ring from the snapshot through the map, at every angle
-    const cols = ed.annulus(r0 * c.cell, (r1 + 1) * c.cell);
-    const D = c.data, sy = nx, sz = nx * ny;
     this.far += far;
+    // the groove so far: the rows of the map this touch has written
+    const g = this.groove;
+    if (g[1] < g[0]) { g[0] = r0; g[1] = r1; g[2] = j0; g[3] = j1; }
+    else { g[0] = Math.min(g[0], r0); g[1] = Math.max(g[1], r1); g[2] = Math.min(g[2], j0); g[3] = Math.max(g[3], j1); }
+    this.writeRing(ed, r0, r1, j0, j1);
+    this.raise();
+  }
+
+  /** How far the clay at height j (cells) has risen. */
+  private liftAt(j: number): number {
+    if (this.lift === 0 || this.liftY < 0) return 0;
+    const t = (j - this.liftY) / this.liftReach;
+    if (t <= 0) return 0;
+    if (t >= 1) return this.lift;
+    return this.lift * t * t * (3 - 2 * t);
+  }
+
+  /** The height (cells) the clay now at j came from: the rise undone. The rise only goes up
+   *  and never folds over, so this is a bisection on a monotone map. */
+  private unlift(j: number): number {
+    if (this.lift === 0 || j <= this.liftY) return j;
+    let lo = Math.max(this.liftY, Math.min(j, j - this.lift)), hi = Math.max(j, j - this.lift);
+    for (let n = 0; n < 24; n++) {
+      const m = (lo + hi) / 2;
+      if (m + this.liftAt(m) < j) lo = m; else hi = m;
+    }
+    return (lo + hi) / 2;
+  }
+
+  /** Read the ring's clay from the snapshot: through the rise (the clay above the touch), then
+   *  through the map (the groove). Rows r0..r1 x j0..j1 hold the groove; with a rise, every
+   *  column of the form from the touch up is read too. */
+  private writeRing(ed: Editor, r0: number, r1: number, j0: number, j1: number): void {
+    const c = this.clay, { nx, ny, nz } = c, ci = (nx - 1) / 2, ck = (nz - 1) / 2, M = this.ringMap, nr = this.nr;
+    const lifting = this.lift !== 0 && this.liftY >= 0;
+    const R = lifting ? Math.max(r1 + 1, this.rMax) : r1 + 1;
+    const jb = lifting ? Math.max(1, Math.min(j0, Math.floor(this.liftY))) : j0;
+    const jt = lifting ? Math.min(ny - 2, Math.max(j1, Math.ceil(this.topJ + Math.max(0, this.lift)) + 2)) : j1;
+    const cols = ed.annulus(lifting ? 0 : r0 * c.cell, R * c.cell);
+    const D = c.data, sy = nx, sz = nx * ny;
     const plain = this.far < 15 ? this.plain : null, bx = this.target.bx, bxy = bx * this.target.by;
     let bi0 = nx, bi1 = 0, bk0 = nz, bk1 = 0;
+    const before = ed.removed;
+    const rows = new Float64Array(jt - jb + 1);
+    for (let j = jb; j <= jt; j++) rows[j - jb] = this.unlift(j);
     for (let q = 0; q < cols; q++) {
       const i = colI[q], k = colK[q], rho = colRho[q];
-      if (rho > r1 + 1) continue;
+      const groove = rho >= r0 - 1 && rho <= r1 + 1;
+      if (!groove && !lifting) continue;
       if (i < bi0) bi0 = i; if (i > bi1) bi1 = i; if (k < bk0) bk0 = k; if (k > bk1) bk1 = k;
       const col = (i >> 3) + (k >> 3) * bxy;
-      for (let j = j0; j <= j1; j++) {
-        if (plain && plain[col + (j >> 3) * bx]) { j |= 7; continue; } // nothing but air or clay near
-        mapAt(M, rho, j, tmp3);
-        const ur = tmp3[0], uy = tmp3[1];
-        if (ur === 0 && uy === 0) continue;
+      for (let j = jb; j <= jt; j++) {
+        if (!lifting && plain && plain[col + (j >> 3) * bx]) { j |= 7; continue; } // nothing but air or clay near
+        const jl = lifting ? rows[j - jb] : j; // the rise undone
+        if (lifting && plain) {
+          // where this sample's clay comes from is all air or all clay, two bricks round
+          const st = plain[col + (Math.floor(jl) >> 3) * bx];
+          if (st) {
+            const v = st === 2 ? SOLID : AIR;
+            if (v !== D[i + sy * j + sz * k]) ed.set(i, j, k, v);
+            continue;
+          }
+        }
+        let ur = 0, uy = 0;
+        if (groove && jl >= j0 - 1 && jl <= j1 + 1) {
+          const fr = Math.min(nr - 1.001, rho), fy = Math.min(ny - 1.001, Math.max(0, jl));
+          const a = Math.floor(fr), bq = Math.floor(fy), u = fr - a, v = fy - bq, o = 2 * (a + nr * bq);
+          ur = (M[o] * (1 - u) + M[o + 2] * u) * (1 - v) + (M[o + 2 * nr] * (1 - u) + M[o + 2 * nr + 2] * u) * v;
+          uy = (M[o + 1] * (1 - u) + M[o + 3] * u) * (1 - v) + (M[o + 2 * nr + 1] * (1 - u) + M[o + 2 * nr + 3] * u) * v;
+        }
+        if (ur === 0 && uy === 0 && jl === j) continue;
         const sc = rho > 1e-6 ? Math.abs(rho - ur) / rho : 1; // the same angle, nearer or further
-        const v = Math.round(this.snapAt(ci + (i - ci) * sc, j - uy, ck + (k - ck) * sc));
+        const v = Math.round(this.snapAt(ci + (i - ci) * sc, jl - uy, ck + (k - ck) * sc));
         if (v !== D[i + sy * j + sz * k]) ed.set(i, j, k, v);
       }
     }
-    if (bi1 >= bi0) this.box = union(this.box, { i0: bi0, j0, k0: bk0, i1: bi1, j1, k1: bk1 });
+    this.dV -= ed.removed - before;
+    if (bi1 >= bi0) this.box = union(this.box, { i0: bi0, j0: jb, k0: bk0, i1: bi1, j1: jt, k1: bk1 });
   }
+
+  /** Set the rise so the clay comes back: what the touch has pushed in (dV), over how much
+   *  the form grows per cell of rise, by the keep-volume share. Raising the clay above the
+   *  touch makes each column of the form taller by the rise at its top, so the growth is the
+   *  sum over the columns of how far up the ramp their tops are. Used by the next step (and
+   *  settle()). */
+  private raise(): void {
+    if (this.keep <= 0 || this.liftY < 0 || this.dV === 0) return;
+    const c = this.clay, D = c.data, sy = c.nx, sz = c.nx * c.ny, ci = (c.nx - 1) / 2, ck = (c.nz - 1) / 2;
+    const R2 = this.rMax * this.rMax, jTop = Math.min(c.ny - 2, Math.ceil(this.topJ + Math.max(0, this.lift)) + 2);
+    const jLow = Math.max(1, Math.floor(this.liftY));
+    let area = 0;
+    for (let k = Math.max(1, Math.floor(ck - this.rMax)); k <= Math.min(c.nz - 2, Math.ceil(ck + this.rMax)); k++) {
+      for (let i = Math.max(1, Math.floor(ci - this.rMax)); i <= Math.min(c.nx - 2, Math.ceil(ci + this.rMax)); i++) {
+        if ((i - ci) ** 2 + (k - ck) ** 2 > R2) continue;
+        const o = i + sz * k;
+        let j = jTop;
+        while (j >= jLow && D[o + sy * j] <= ISO) j--;
+        if (j < jLow) continue; // the column's clay ends below the touch
+        // the top's height before the rise, and how far up the ramp that is
+        const y0 = this.unlift(j), t = (y0 - this.liftY) / this.liftReach;
+        area += t >= 1 ? 1 : t * t * (3 - 2 * t);
+      }
+    }
+    if (area < 4) return; // nothing above to raise (the touch is at the top)
+    const room = Math.min(c.ny - 3 - this.topJ, 2 * this.liftReach); // never a tower, nor past the top of the volume
+    const next = Math.max(-this.topJ / 2, Math.min(room, this.lift - (this.keep * this.dV) / area));
+    this.lift = next;
+  }
+
+  /** The touch ends: bring the rise to where it keeps the volume, and write it. */
+  settle(ed: Editor): void {
+    if (this.mode !== 'ring' || this.liftY < 0) return;
+    for (let n = 0; n < 2; n++) {
+      const was = this.lift;
+      this.raise();
+      if (Math.abs(this.lift - was) < 0.02) break;
+      const g = this.groove;
+      this.writeRing(ed, g[0], g[1], g[2], g[3]); // the groove as it is, with the new rise
+    }
+  }
+}
+
+const wa = new Float64Array(4), wb = new Float64Array(4), wc = new Float64Array(4);
+/** Catmull-Rom weights for the four samples around t in [0, 1] (at -1, 0, 1, 2) */
+function cubicW(t: number, w: Float64Array): void {
+  const t2 = t * t, t3 = t2 * t;
+  w[0] = (-t3 + 2 * t2 - t) / 2;
+  w[1] = (3 * t3 - 5 * t2 + 2) / 2;
+  w[2] = (-3 * t3 + 4 * t2 + t) / 2;
+  w[3] = (t3 - t2) / 2;
 }
 
 /** A brush on the spinning wheel: where it is on the axis plane, and its push (cells). */
