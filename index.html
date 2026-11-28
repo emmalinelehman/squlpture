@@ -11,7 +11,7 @@
   <body>
     <div class="err" id="err" role="alert">squlpture needs WebGL (3D graphics), which this browser has turned off. If it worked a moment ago, the browser switched it off after a graphics crash: quit the browser completely, open it again and reload. Your shape is saved.</div>
     <div class="status" id="status">
-      <span id="stopped" class="stopped" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10" /></svg>Stopped <span class="how">Space to spin</span></span><span id="hint" aria-live="polite"></span>
+      <span id="stopped" class="stopped" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10" /></svg>Stopped <span class="how">Space to spin · ← → or drag the form to turn it</span></span><span id="hint" aria-live="polite"></span>
       <div class="stroke-note" id="strokeNote" role="status" hidden><span id="strokeWhy"></span><span class="actions"><button type="button" class="btn small" id="snapBtn" title="Bend the stroke's nearer end onto the nearest surface (N)">Snap to surface <kbd>N</kbd></button><span class="how" id="strokeHow">or undo</span></span></div>
       <div class="hands" id="hands" hidden>
         <span class="hand" data-side="left"></span><span class="hand" data-side="right"></span>
@@ -33,6 +33,7 @@
     <div class="rec" id="recDot" role="status" hidden><span id="recTime">0:00</span><span class="how">V or Esc to stop</span></div>
     <div class="dock" role="toolbar" aria-label="squlpture controls">
       <button type="button" class="btn icon" id="camToggle" aria-pressed="false" aria-label="Turn camera on" title="Turn camera on (C)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h7.5a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5zM13 9l4.5-2.5v7L13 11" /></svg></button>
+      <button type="button" class="btn icon wheel" id="wheelBtn" aria-pressed="false" aria-label="Stop the wheel" title="Stop the wheel (Space)"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="bars" d="M7 5v10M13 5v10" /><path class="play" d="M7 5l9 5-9 5z" /></svg></button>
       <button type="button" class="btn" id="drawBtn" aria-pressed="false" title="Draw lines and ribbons in the air (D)">Draw</button>
       <div class="drawbar" id="drawBar" role="group" aria-label="Pen" hidden>
         <div class="seg" id="brushSeg" aria-label="Stroke shape">
@@ -95,7 +96,7 @@
         <input id="spin" type="range" min="-90" max="90" step="5" value="30" aria-label="Spin speed in rpm" />
         <output id="spinOut" for="spin">30 rpm</output>
       </div>
-      <p class="note"><kbd>Space</kbd> stops and starts. <kbd>←</kbd> <kbd>→</kbd> change the speed, or turn the form while it is stopped. Hold <kbd>F</kbd> to smooth with any touch.</p>
+      <p class="note"><kbd>Space</kbd> stops and starts. <kbd>←</kbd> <kbd>→</kbd> change the speed. While it is stopped they turn the form, and so does dragging it, or pinching in the air with your left hand and moving sideways. Hold <kbd>F</kbd> to smooth with any touch.</p>
       <label class="toggle"><input type="checkbox" id="motionToggle" /> <span>Reduce motion</span></label>
       <label class="toggle"><input type="checkbox" id="safeGfxToggle" /> <span>Safe graphics</span></label>
       <p class="note">Lower resolution, 30 fps, hand tracking on the processor. Turns on by itself if the graphics card resets.</p>

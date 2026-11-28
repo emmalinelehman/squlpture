@@ -25,7 +25,7 @@
 // passes build it up. A contact first seen inside the clay, one that is far inside it, or one
 // moving fast (a hand passing in front of the form) does nothing.
 
-import { ISO, clayBounds, commitDense, denseView, densityAt, fixBed, gridI, gridJ, gridK, type Clay, type DenseClay, type SampleBox } from './clay';
+import { ISO, clayBounds, commitDense, denseView, densityAt, fixBed, getSample, gridI, gridJ, gridK, type Clay, type DenseClay, type SampleBox } from './clay';
 
 export type ToolKind = 'push' | 'scoop' | 'grab' | 'palm' | 'smooth';
 
@@ -543,6 +543,20 @@ function squash(target: Clay, clay: DenseClay, ed: Editor, contacts: ClayContact
 
 /** the height of the highest sample that may hold clay, mm */
 const sampleTop = (c: DenseClay) => (c.ny - 2 - 0.5) * c.cell;
+
+/** True when there is clay within r mm of a point (clay frame): where a pinch would take
+ *  hold of it. */
+export function clayNear(clay: Clay, x: number, y: number, z: number, r: number): boolean {
+  const g = r / clay.cell, fi = gridI(clay, x), fj = gridJ(clay, y), fk = gridK(clay, z);
+  for (let k = Math.max(1, Math.floor(fk - g)); k <= Math.min(clay.nz - 2, Math.ceil(fk + g)); k++) {
+    for (let j = Math.max(1, Math.floor(fj - g)); j <= Math.min(clay.ny - 2, Math.ceil(fj + g)); j++) {
+      for (let i = Math.max(1, Math.floor(fi - g)); i <= Math.min(clay.nx - 2, Math.ceil(fi + g)); i++) {
+        if ((i - fi) ** 2 + (j - fj) ** 2 + (k - fk) ** 2 <= g * g && getSample(clay, i, j, k) > ISO) return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** Clay this thin behind a pushed surface is a wall, which must bend rather than be poked, mm. */
 const THIN_WALL_MM = 8;

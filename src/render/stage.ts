@@ -308,6 +308,16 @@ export class Stage {
     return hit ? { x: hit.x / SCENE_SCALE, y: hit.y / SCENE_SCALE } : null;
   }
 
+  /** True when a screen point is over the form (its clay, as drawn). */
+  overForm(clientX: number, clientY: number): boolean {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    this.spin.updateMatrixWorld(true);
+    for (const c of this.chunks.values()) if (this.raycaster.intersectObject(c.mesh, false).length) return true;
+    return false;
+  }
+
   /** Where a point on the axis plane (mm) lands on screen, in CSS pixels. */
   axisPlaneToScreen(p: Vec2): Vec2 {
     const v = new THREE.Vector3(p.x * SCENE_SCALE, p.y * SCENE_SCALE, 0).project(this.camera);

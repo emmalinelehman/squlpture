@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // renderer and the DOM.
 
 import {
-  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, axisToClay, buildStroke, checkStrokes, clayBounds, claysEqual, cloneClay, exportFileName,
+  DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, axisToClay, buildStroke, checkStrokes, clayBounds, clayNear, claysEqual, cloneClay, exportFileName,
   presetClay, previewStatus, snapStroke, solidBox,
   type AirStroke, type Clay, type ClayContact, type ContactState, type PresetId, type PrinterId, type PrinterProfile,
   type StrokeKind, type StrokeStatus, type ToolKind,
@@ -12,6 +12,7 @@ import { HandControl } from '../gestures/handControl';
 import { handContacts } from '../gestures/handContacts';
 import { Pen } from '../gestures/pen';
 import { motorRpm, newSpin, rpmOf, setMotorRpm, stepSpin, togglePause, type Spin } from '../gestures/spin';
+import { PinchTurn, dragTurn, newTurn, pressTurn, releaseTurn, stepTurn, type Turn } from '../gestures/turn';
 import { BACKDROP, MAX_PIXEL_RATIO, MAX_TIP_DOTS, type Stage, type Vec2 } from '../render/stage';
 import { VideoBackdrop } from '../render/videoBackdrop';
 import { Camera } from '../tracking/camera';
@@ -44,8 +45,6 @@ const SIDES: Side[] = ['left', 'right'];
 const MAX_SCULPT_DT = 0.1;
 /** undo steps kept: each shares every brick of the clay that did not change since */
 const UNDO_STEPS = 40;
-/** with the wheel stopped, an arrow key turns the form this far, radians */
-const JOG = Math.PI / 12;
 /** the stroke in progress is rebuilt and checked this often while drawing, ms */
 const PREVIEW_EVERY_MS = 50;
 /** the pen eases toward the tracked hand over about this long, s: tracking runs slower than
@@ -96,6 +95,14 @@ export class App {
   /** F is held: every contact smooths. Q is held: a mouse drag is an open palm (for squash). */
   private smoothHeld = false;
   private palmHeld = false;
+  /** turning the stopped form: what the arrow keys, a drag on the form and the turning pinch
+   *  have asked for and the form has not yet turned (gestures/turn.ts) */
+  private turn: Turn = newTurn();
+  /** a mouse drag that started on the form, with the wheel stopped: it turns the form */
+  private turnDrag: { pointerId: number; x: number } | null = null;
+  /** the pinch that turns the form (one hand, a setting), and the hand while it does */
+  private readonly pinchTurn = new PinchTurn();
+  private turningSide: Side | null = null;
   private hover: Vec2 | null = null;
 
   readonly history = new History<Model>(modelsEqual, UNDO_STEPS);
@@ -165,7 +172,7 @@ export class App {
   private penTarget: Vec2 | null = null;
   /** the pen as drawn: eased toward penTarget every frame */
   private penPos: Vec2 | null = null;
-  /** the form was turned with the arrow keys this frame (for the walkthrough) */
+  /** the form was turned by hand this frame: arrow keys, a drag, the turning pinch (for the walkthrough) */
   private turned = false;
   private readonly onboarding = new Onboarding();
   private readonly light = new LightMeter();
@@ -662,6 +669,11 @@ export class App {
     pause.setAttribute('aria-label', this.spin.paused ? 'Start the wheel' : 'Stop the wheel');
     pause.title = `${this.spin.paused ? 'Start' : 'Stop'} the wheel (Space)`;
     this.stoppedChip.hidden = !this.spin.paused;
+    const wheel = $<HTMLButtonElement>('wheelBtn');
+    wheel.setAttribute('aria-pressed', String(this.spin.paused));
+    wheel.setAttribute('aria-label', this.spin.paused ? 'Start the wheel' : 'Stop the wheel');
+    wheel.title = `${this.spin.paused ? 'Start' : 'Stop'} the wheel (Space)`;
+    if (!this.spin.paused) { this.turn = newTurn(); this.pinchTurn.reset(); this.turningSide = null; }
     if (document.activeElement !== this.spinInput) this.spinInput.value = String(this.spin.paused ? 0 : Math.round(motorRpm(this.spin)));
   }
 
@@ -669,26 +681,43 @@ export class App {
     this.syncSpinControls();
     this.spinInput.addEventListener('input', () => this.setSpinRpm(Number(this.spinInput.value)));
     $('pauseBtn').addEventListener('click', () => this.togglePause());
+    $('wheelBtn').addEventListener('click', () => this.togglePause());
+    const arrow = (e: KeyboardEvent): -1 | 0 | 1 => (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
     addEventListener('keydown', e => {
-      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
-      const step = Number(this.spinInput.step) * 2;
-      const now = this.spin.paused ? 0 : Math.round(motorRpm(this.spin));
-      const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      // stopped: the arrows turn the form to another side. Running: they change the speed.
-      if (dir && this.spin.paused) { this.spin = { ...this.spin, angle: this.spin.angle + dir * JOG }; this.turned = true; }
-      else if (dir > 0) this.setSpinRpm(Math.min(Number(this.spinInput.max), now + step) || step);
-      else if (dir < 0) this.setSpinRpm(Math.max(Number(this.spinInput.min), now - step) || -step);
-      else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) this.togglePause();
-      else return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === ' ') {
+        // Space is the wheel, wherever the focus was left by the mouse (a slider, a button):
+        // only a text field, or a button reached with the keyboard, keeps it
+        if (spaceBelongsTo(e.target)) return;
+        e.preventDefault();
+        if (!e.repeat) this.togglePause();
+        return;
+      }
+      if (isTyping(e.target)) return;
+      const dir = arrow(e);
+      if (!dir) return;
       e.preventDefault();
+      // stopped: the arrows turn the form to another side. Running: they change the speed.
+      if (this.spin.paused) { if (!e.repeat) this.turn = pressTurn(this.turn, dir); return; }
+      const step = Number(this.spinInput.step) * 2, now = Math.round(motorRpm(this.spin));
+      if (dir > 0) this.setSpinRpm(Math.min(Number(this.spinInput.max), now + step) || step);
+      else this.setSpinRpm(Math.max(Number(this.spinInput.min), now - step) || -step);
     });
+    addEventListener('keyup', e => {
+      const dir = arrow(e);
+      if (dir) this.turn = releaseTurn(this.turn, dir);
+      // a button activates when Space comes up: not when the press went to the wheel
+      else if (e.key === ' ' && !spaceBelongsTo(e.target)) e.preventDefault();
+    });
+    addEventListener('blur', () => { this.turn = { ...this.turn, held: 0, heldS: 0 }; });
   }
 
   private bindPresets(): void {
     this.presetSelect.innerHTML = (Object.keys(PRESETS) as PresetId[])
       .map(id => `<option value="${id}">${PRESETS[id].label}</option>`).join('');
     this.presetSelect.value = this.preset;
-    this.presetSelect.addEventListener('change', () => this.loadPreset(this.presetSelect.value as PresetId));
+    // (the focus leaves the list after a choice, so Space is the wheel again)
+    this.presetSelect.addEventListener('change', () => { this.loadPreset(this.presetSelect.value as PresetId); this.presetSelect.blur(); });
   }
 
   /** Mouse fallback: one contact. Drag in from outside pushes, Shift+drag grabs the clay
@@ -700,6 +729,15 @@ export class App {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
       if (!p) return;
       e.preventDefault();
+      // with the wheel stopped, a plain drag that starts on the form turns it (a drag that
+      // shapes starts beside the form and comes in)
+      if (this.spin.paused && !this.drawMode && !e.shiftKey && !e.altKey && !this.palmHeld && !this.smoothHeld && !this.turnDrag
+        && this.stage.overForm(e.clientX, e.clientY)) {
+        canvas.setPointerCapture(e.pointerId);
+        this.turnDrag = { pointerId: e.pointerId, x: p.x };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       this.endTouch(); // the mouse takes over from the hands, as its own undo step
       canvas.setPointerCapture(e.pointerId);
       this.drag = { id: `mouse-${++this.drags}`, kind: e.shiftKey ? 'grab' : e.altKey ? 'scoop' : this.palmHeld ? 'palm' : 'push', point: p, pointerId: e.pointerId };
@@ -708,12 +746,21 @@ export class App {
     });
     canvas.addEventListener('pointermove', e => {
       const p = this.stage.pointerToAxisPlane(e.clientX, e.clientY);
+      if (this.turnDrag && e.pointerId === this.turnDrag.pointerId) {
+        if (p && this.spin.paused) { this.turn = dragTurn(this.turn, p.x - this.turnDrag.x, this.extent.radius, this.tuning.turnGain); this.turnDrag.x = p.x; }
+        return;
+      }
       this.hover = p;
       if (this.drag && p && e.pointerId === this.drag.pointerId) {
         this.drag.point = p;
       }
     });
     const end = (e: PointerEvent) => {
+      if (this.turnDrag && e.pointerId === this.turnDrag.pointerId) {
+        canvas.releasePointerCapture?.(e.pointerId);
+        this.turnDrag = null;
+        canvas.style.cursor = '';
+      }
       if (this.drag && e.pointerId === this.drag.pointerId) this.endDrag();
     };
     canvas.addEventListener('pointerup', end);
@@ -897,6 +944,8 @@ export class App {
     if (this.camera.state !== 'live' || !v.videoWidth) {
       this.handControl.clear();
       this.contacts = [];
+      this.pinchTurn.reset();
+      this.turningSide = null;
       this.penPos = this.penTarget = null;
       if (this.stroke && this.stroke.owner !== 'mouse') { this.finishStroke(true); this.pen.reset(); }
       return;
@@ -915,13 +964,28 @@ export class App {
       const hand = this.tracker.hands.find(h => h.side === side);
       if (reading && hand) contacts.push(...handContacts(side, hand.landmarks, reading.gesture, reading.features, toAxis));
     }
-    this.contacts = contacts;
+    // the turning pinch: one hand (a setting) pinching in the air, with the wheel stopped,
+    // turns the form like a turntable as it moves sideways. That hand shapes nothing meanwhile.
+    const side: Side | null = this.tuning.turnHand >= 2 ? null : this.tuning.turnHand >= 1 ? 'right' : 'left';
+    const reading = side ? this.handControl.readings[side] : undefined;
+    const pinch = reading?.gesture === 'pinch' ? toAxis(reading.features.pinchPoint) : null;
+    const dx = this.pinchTurn.update(pinch, this.spin.paused && !this.drawMode, p => {
+      const [x, y, z] = axisToClay(p.x, p.y, this.spin.angle);
+      return clayNear(this.clay, x, y, z, this.tuning.grabMm);
+    });
+    this.turningSide = this.pinchTurn.active ? side : null;
+    if (this.turningSide) this.turn = dragTurn(this.turn, dx, this.extent.radius, this.tuning.turnGain);
+    this.contacts = this.turningSide ? contacts.filter(c => !c.id.startsWith(`${this.turningSide}-`)) : contacts;
     if (this.drawMode) this.updatePen(toAxis);
   }
 
   /** The wheel runs at its motor speed unless stopped. Only the keyboard and Settings change it. */
   private updateSpin(dt: number): void {
     this.spin = stepSpin(this.spin, dt);
+    // stopped: the arrow keys, a drag on the form and the turning pinch turn it
+    const { turn, delta } = stepTurn(this.turn, dt, (this.tuning.turnRate * Math.PI) / 180);
+    this.turn = turn;
+    if (delta !== 0 && this.spin.paused) { this.spin = { ...this.spin, angle: this.spin.angle + delta }; this.turned = true; }
   }
 
   /** One frame of sculpting: everything that touches the clay shapes it, hands or mouse, with
@@ -998,7 +1062,7 @@ export class App {
     const kindOf = new Map((this.drag ? [{ id: this.drag.id, kind: this.drag.kind }] : this.contacts).map(c => [c.id, c.kind]));
     const actingKinds = new Set([...frame.acting].map(id => kindOf.get(id)));
     // the camera stays fixed while shaping, so the hand-to-clay mapping is stable
-    this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0 || !!this.stroke;
+    this.stage.framingLocked = !!this.drag || this.touchOpen || frame.acting.size > 0 || !!this.stroke || !!this.turnDrag || !!this.turningSide;
     this.stage.setFingertips(this.drawMode ? [] : this.contacts.filter(c => c.kind !== 'palm').slice(0, MAX_TIP_DOTS).map(c => ({ x: c.x, y: c.y, active: frame.acting.has(c.id) })));
     if (this.drawMode) {
       this.updateDraw(dt, now);
@@ -1012,6 +1076,7 @@ export class App {
     this.turned = false;
 
     this.hint.textContent = now < this.notice.until ? this.notice.text
+      : this.turningSide ? 'Turning the form. Open the pinch to let go.'
       : this.smoothHeld && !this.drawMode ? 'Smoothing: every touch smooths while F is held.'
       : this.drawMode ? `${!live ? 'Drag' : this.tuning.penPoint >= 0.5 ? 'Point' : 'Pinch'} and draw in the air. Strokes must touch the form. [ ] thickness, B line or ribbon, D when done.`
       : '';
@@ -1070,6 +1135,23 @@ function validBrush(v: unknown): { kind: StrokeKind; thicknessMm: number } {
 
 function readJson(key: string): unknown {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
+}
+
+/** The focus was last moved with the keyboard (Tab), not left behind by a click. The
+ *  browser's own :focus-visible can't tell at the time of a key press: any key turns it on. */
+let keyboardFocus = false;
+addEventListener('keydown', e => { if (e.key === 'Tab') keyboardFocus = true; }, true);
+addEventListener('pointerdown', () => { keyboardFocus = false; }, true);
+
+/** True when Space should go to what has the focus instead of the wheel: a text field or a
+ *  select, or a button or checkbox the user reached with the keyboard. After a click the focus
+ *  stays on a slider or a button, and Space must still be the wheel. */
+function spaceBelongsTo(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement && target.type !== 'range' && target.type !== 'checkbox' && target.type !== 'button') return true;
+  const control = target instanceof HTMLButtonElement || (target instanceof HTMLInputElement && target.type !== 'range');
+  return control && keyboardFocus;
 }
 
 /** True when a key press belongs to a text field or other control that uses arrows itself. */

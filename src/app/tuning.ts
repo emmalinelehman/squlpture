@@ -4,7 +4,7 @@
 
 export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
-  | 'spinRpm'
+  | 'spinRpm' | 'turnRate' | 'turnGain' | 'turnHand'
   | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
   | 'flatMm' | 'flatSmooth' | 'flatAngleDeg' | 'squashSpeed' | 'squashVolume'
   | 'drawSmoothMm' | 'ribbonWidthMm' | 'penPoint';
@@ -36,6 +36,13 @@ export const TUNING_DEFS: TuningDef[] = [
     help: 'Presence and tracking confidence. Lower keeps hands through fast moves, higher drops doubtful ones.' },
   { key: 'spinRpm', group: 'Spin', label: 'Start speed', min: 5, max: 90, step: 5, def: 30, unit: 'rpm',
     help: 'Speed the wheel runs at when the app starts.' },
+  { key: 'turnRate', group: 'Spin', label: 'Turn speed (held arrow)', min: 30, max: 360, step: 10, def: 120, unit: '\u00b0/s',
+    help: 'With the wheel stopped, how fast the form turns while \u2190 or \u2192 is held. One press is always 15\u00b0.' },
+  { key: 'turnGain', group: 'Spin', label: 'Turn follow', min: 0.25, max: 3, step: 0.25, def: 1,
+    help: 'Turning the stopped form by dragging it or with the turning pinch: at 1 its surface moves with your hand, higher turns it further.' },
+  { key: 'turnHand', group: 'Spin', label: 'Turning pinch', min: 0, max: 2, step: 1, def: 0,
+    choices: [{ value: 0, label: 'Left hand' }, { value: 1, label: 'Right hand' }, { value: 2, label: 'Off' }],
+    help: 'With the wheel stopped, this hand pinching in the air and moving sideways turns the form. A pinch on the clay still pulls it.' },
   { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 20, unit: '/s',
     help: 'How fast the clay gives way to a touch. At 20 it keeps up with a hand pressing in, and a finger on the spinning wheel cuts most of its depth in one pass. Lower = stiffer clay.' },
   { key: 'fingerMm', group: 'Shaping', label: 'Finger size', min: 3, max: 16, step: 0.5, def: 7, unit: 'mm',

@@ -8,7 +8,7 @@ Reference for the feel: an Instagram piece by sonicdeadhorse (ink drawn in the a
 
 ## 0. Status (2026-11-27)
 
-Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm test` passes (308 tests), `npm run build` passes.
+Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm test` passes (315 tests), `npm run build` passes.
 
 **Done on this branch**
 - Free-form clay replaces the round wheel model (approved 2026-11-24): density grid, marching-tetrahedra surface, push, scoop, grab and palm tools in the clay's spinning frame. A push displaces clay instead of deleting it; thin walls bend instead of tearing; hands first seen inside the form leave no mark.
@@ -17,7 +17,17 @@ Branch `hands-overhaul` (not merged to `main`; wait for Emmaline's OK). `npm tes
 - **Air drawing** (draw mode rebuilt, section 4.5): lines and ribbons in the spinning frame, Draw bar with thickness, live preview, undo per stroke, which strokes print and why, snap to surface, and an export that merges form and strokes into one watertight solid (section 6, item 9). Tested in `tests/airStroke.test.ts` and `tests/solid.test.ts`; smoke-tested in a CPU-rendered browser with the mouse.
 - GPU safety (section 5): the graphics card reset in the app on the Intel Iris Plus Mac. While the camera runs, resolution and frame rate follow how well frames keep up (1x at 60 fps to start, at most 1.25x, down to 30 fps); cheap materials; the hand overlay draws only over the hands. Safe graphics (1x, 30 fps, hand tracking on the CPU) turns on by itself after a reset and stays on until turned off in Settings.
 
-**Now: sculpting power** (`prompts/06-sculpting-power.md`, started 2026-11-27; it overrides the rest of this spec where they conflict). The order:
+**Now: make it look and feel right** (`prompts/07-make-it-look-and-feel-right.md`, started 2026-11-27 after Emmaline's screen recording; it takes priority over prompts/06). She saw: stair-steps and a checkerboard on the surface, crinkled bands where fingers pushed, a thin needle on top, strokes like grey plumbing, a flat grey opaque material, ghost hand outlines, the form too high and big. The order:
+1. **Control.** Space stops and starts reliably, a wheel button in the dock; with the wheel stopped the form turns with the arrow keys, a drag on it, or a pinch in the air with the left hand (section 4.4). **Built 2026-11-27; waiting for her hands-on test (script in that session's last message).** The bug: Space did nothing when a click had left the focus on a slider, and pressed the button when it had left it on a button. No change to frame cost (not measured on her machine).
+2. **Surface quality.** A signed distance field (Float32 or Int16) in a narrow band instead of 8-bit density, re-normalized after edits (replaces `sharpen()`); normals over a wider stencil; 1 mm against 2 mm measured on her laptop. Much of the brick grid from prompts/06 Part 1 is already there. Old saves migrate.
+3. **Moves that move clay.** One re-sample per touch from a snapshot (inverse displacement), regularized Kelvinlets for push, grab and pinch, smoothing that restores the volume. Stop: test script.
+4. **Nothing thinner than the printer can make.** A morphological opening after each operation; a pinch stops stretching at the minimum; strokes never thinner.
+5. **A material that shows the form.** Semi-transparent always, cavity shading, a fresnel rim, inside the frame budget.
+6. **Strokes become clay.** Stamped in with a fillet; cup handles. Stop: test script.
+7. **Smaller fixes.** Hand cutout without trails, the form lower and smaller, stroke warnings as a small chip.
+Rules: the mesh always valid, property tests for every change to the clay, every feel value in the tuning panel, perf numbers (`P`) in each commit, push after each part.
+
+**After that: sculpting power** (`prompts/06-sculpting-power.md`, started 2026-11-27), minus what prompts/07 covers (its Part 3 is prompts/07 Part 6; its smoothing is redone in prompts/07 Part 3). The order:
 0. **Tracking fast enough to feel direct.** 20 Hz or more with two hands, frames steady at 30 fps, no long tasks; why the worker's detection is twice as slow; the frame-skipping bug; fingertip prediction between samples. Stop: Emmaline sends a perf report. **Not started: on 2026-11-27 she asked for Part 1 first.**
 1. **Clay that can look great.** A sparse brick grid at 1 mm cells in a sculpt worker, smooth shading, squash (palm down on top; two palms from the sides), smoothing with a flat finger or `F`. **Built 2026-11-27; waiting for Emmaline's hands-on test (script in that session's last message) and a perf report.** What it is:
    - **Brick grid** (section 3): 1 mm cells, bricks of 8 x 8 x 8 samples, only the bricks the surface passes through stored; a copy (an undo step) shares every brick that did not change. Project version 4 saves the surface bricks; version 2 and 3 files (2 mm) are resampled on open. Finer than 1 mm is not in reach: see the numbers below.
@@ -46,6 +56,7 @@ Rules for all parts: the mesh is always valid on screen and in every export, wit
   Still to do from the air-drawing list, now folded into Parts 2 and 3: Emmaline's hands-on test of draw mode, the exported form-plus-strokes STL opened in a slicer, depth for strokes, tapered ends.
 
 **Open issues**
+- The turning pinch is untested with a real hand: whether closing a pinch "in the air" (more than the pinch size, 16 mm, from the clay) is easy to tell from grabbing the clay, and whether the left hand is the right default.
 - Part 1 is untested with real hands. Unknown: whether the flat-finger test (30 degrees, on the axis plane only) picks pad from tip the way it feels; whether palm centers are the right surface for squash; how squash and the throwing push (which also narrows and raises) feel side by side.
 - Two full hands throwing at 1 mm cost about 100 ms a step in the worker (sculpt 42, remesh 56): the display follows at about 10 updates a second in that case. A single finger gets 25 to 40.
 - A pad held still flattens the spot under it slightly, as a finger would: up to 0.5 mm on a round wall, and a 4 mm vessel wall ends up to 0.9 mm thinner there (both faces), never under 2 mm. Moving the pad avoids it.
@@ -77,7 +88,7 @@ Rules for all parts: the mesh is always valid on screen and in every export, wit
 |---|---|
 | Main mode | **Free-form clay** (2026-11-24, replaces the round clay wheel): the form spins and a touch shapes a ring; stopped, a touch shapes only the spot under the fingers. Curled fingers scoop clay out, a pinch pulls it. Printability warns, never blocks |
 | Second mode | **Air drawing** (2026-11-25, replaces silhouette drawing): pinch and draw lines and ribbons in the air around the form, recorded in its spinning frame so drawing while it spins wraps them round it. They print merged with the form |
-| Spin control | Keyboard (Space, arrows) and the Settings panel only. Hands never change the spin: sculpting movements kept doing it by accident |
+| Spin control | Keyboard (Space, arrows), the wheel button and the Settings panel. Hands never start, stop or speed the wheel: sculpting movements kept doing it by accident. One deliberate gesture turns the stopped form: a pinch in the air with the left hand (2026-11-27, her request) |
 | Look | Shiny or semi-translucent material, no clay brown, no ink splatter. Default: semi-transparent rose resin |
 | Display | Mirrored webcam feed full screen, form rendered on top. No studio background, no backdrop dimming options |
 | UI | Minimal. Nothing covers the form or the user's hands |
@@ -170,7 +181,13 @@ Classifier rules: pinch ratio = distance(thumb tip, index tip) / distance(wrist,
 
 ### 4.4 Spin
 
-Space stops and starts; with the wheel running, ← and → change the speed; stopped, they turn the form by 15°. The Settings panel has the speed slider. Hands never change the spin.
+- Space stops and starts the wheel, wherever a click left the focus (a slider, a button); only a text field, a list, or a button reached with Tab keeps Space. A held Space toggles once. The dock has a wheel button (bars while it runs, a play mark while stopped), and Settings has the speed slider. With the wheel running, ← and → change the speed.
+- With the wheel stopped the form turns on its axis (`src/gestures/turn.ts`); every input eases in, so nothing jumps:
+  - ← and →: 15° a press; held longer than 0.3 s, steadily (tuning: Turn speed, 120°/s).
+  - A plain mouse drag that starts on the form turns it, its surface following the pointer (a drag that shapes starts beside the form and comes in; Shift, Alt, `F` and `Q` drags are tools as before).
+  - The turning pinch: the left hand (tuning: Turning pinch, left, right or off) pinching in the air and moving sideways turns the form like a turntable, until the pinch opens. That hand shapes nothing meanwhile. A pinch that closes on or near the clay pulls it as before. Not in draw mode, where a pinch draws.
+  - Tuning: Turn follow (1: the surface moves with the hand).
+- Hands never start, stop or speed the wheel.
 
 ### 4.5 Air drawing
 
@@ -183,7 +200,7 @@ Space stops and starts; with the wheel running, ← and → change the speed; st
 
 ### 4.6 Mouse and keyboard
 
-Drag = push, Shift+drag = grab, Alt+drag = scoop; in draw mode a drag draws. Hold `F` and every touch (mouse or hands) smooths; hold `Q` and a mouse drag is an open palm, so a drag down through the top squashes. Space and arrows spin. `E` export, `L` look, `S` settings, `C` camera, `R` reset, `V` record, `P` perf report, Shift+T tuning, Cmd/Ctrl+Z undo.
+Drag = push, Shift+drag = grab, Alt+drag = scoop; in draw mode a drag draws. Hold `F` and every touch (mouse or hands) smooths; hold `Q` and a mouse drag is an open palm, so a drag down through the top squashes. Space and arrows spin, and a drag on the stopped form turns it (4.4). `E` export, `L` look, `S` settings, `C` camera, `R` reset, `V` record, `P` perf report, Shift+T tuning, Cmd/Ctrl+Z undo.
 
 ### 4.7 Onboarding
 
@@ -245,6 +262,7 @@ Shown in the export panel, each as pass or warning (warnings don't block):
 - Air strokes (`tests/airStroke.test.ts`): recording in the spinning frame, solids, which strokes print, preview agrees with the full check, snapping
 - Form plus strokes (`tests/solid.test.ts`): watertight, one piece, no two vertices sharing a position, nothing under the bed, for rings, lines, handles, self-crossing strokes, strokes at the printer minimum, strokes beyond the clay grid and random sessions
 - Graphics governor (`tests/frameBudget.test.ts`)
+- Turning the stopped form (`tests/turn.test.ts`): a press is 15° and eased, a held key, drags, the pinch that turns against the pinch that pulls
 
 ## 7. Saving, undo, sharing
 

@@ -10,7 +10,7 @@ export const STEPS: Step[] = [
   { id: 'stop', title: 'Stop the wheel', text: 'Press Space. On a stopped form a touch shapes only the spot under your fingers.' },
   { id: 'scoop', title: 'Scoop', text: 'Curl all your fingers into a hook and dig into the clay from the side or the top. A curled hand carries clay away.' },
   { id: 'grab', title: 'Pinch and pull', text: 'Pinch the surface and pull. The clay comes with you.' },
-  { id: 'turn', title: 'Turn it', text: 'Press ← or → to turn another side toward you. Space starts the wheel again.' },
+  { id: 'turn', title: 'Turn it', text: 'Press ← or →, or drag the form, to turn another side toward you. Space starts the wheel again.' },
 ];
 
 /** What is happening this frame. */
@@ -19,7 +19,7 @@ export type WalkthroughInput = {
   pushing: boolean;
   scooping: boolean;
   grabbing: boolean;
-  /** the form was turned with the arrow keys */
+  /** the form was turned (arrow keys, a drag, the turning pinch) */
   turned: boolean;
   /** the wheel is stopped on purpose */
   paused: boolean;
