@@ -11,7 +11,7 @@ const resin = PRINTERS.resin;
 const clay = presetClay('cup', resin.minOpeningMm);
 {
   const memory: ClayMemory = new Map();
-  const params = { strength: 12, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0.6, smooth: 1.5 };
+  const params = { strength: 12, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0.6 };
   for (let f = 0; f < 40; f++) {
     sculpt(clay, [{ id: 'a', kind: 'push', x: f === 0 ? 90 : 28, y: 45 }], memory, { dt: 1 / 30, nowMs: f * 33, angle: 0, prevAngle: 0, params });
   }
@@ -72,7 +72,7 @@ describe('project files (SPEC.md 7)', () => {
   it('rejects damaged clay', () => {
     const o = JSON.parse(serializeProject(project));
     for (const bad of [
-      { bricks: 'not base64!' }, { bricks: o.clay.bricks.slice(0, 400) }, { states: o.clay.states.slice(0, 8) }, { nx: 0 }, { nx: 82 }, { ny: 'tall' }, { cell: -2 }, { nz: 100000 },
+      { field: 'not base64!' }, { field: o.clay.field.slice(0, 400) }, { states: o.clay.states.slice(0, 8) }, { nx: 0 }, { nx: 200 }, { ny: 'tall' }, { cell: -2 }, { nz: 100000 },
     ]) {
       expect(parseProject(JSON.stringify({ ...o, clay: { ...o.clay, ...bad } })).ok).toBe(false);
     }

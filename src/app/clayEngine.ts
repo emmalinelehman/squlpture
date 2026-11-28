@@ -22,7 +22,7 @@ export type EngineRequest =
   /** one step of sculpting */
   | ({ type: 'frame'; contacts: ClayContact[]; dt: number; nowMs: number; angle: number; prevAngle: number; params: ClayParams } & Display);
 
-export type BrickPatch = { index: Int32Array; states: Uint8Array; data: Uint8Array };
+export type BrickPatch = { index: Int32Array; states: Uint8Array; data: Int16Array };
 
 export type EngineResult = {
   epoch: number;
@@ -72,7 +72,7 @@ export class ClayEngine {
       res.removedMm3 = f.removedMm3;
       res.squash = f.squash;
       res.baked = f.baked;
-      res.active = this.memory.size > 0 || !!f.squash;
+      res.active = this.memory.size > 0 || !!f.squash || f.open;
       if (f.bricks.length) {
         const blob = clayToBlob(this.clay, f.bricks);
         res.patch = { index: Int32Array.from(f.bricks), states: blob.states, data: blob.data };

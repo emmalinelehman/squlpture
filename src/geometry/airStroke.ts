@@ -13,7 +13,7 @@
 // directly or through other strokes that print (checkStrokes). snapStroke bends a loose
 // stroke's nearer end onto the nearest surface.
 
-import { ISO, denseView, densityAt, gridI, gridJ, gridK, sampleX, sampleY, sampleZ, type Clay } from './clay';
+import { ISO, denseView, fieldAt, gridI, gridJ, gridK, sampleX, sampleY, sampleZ, type Clay } from './clay';
 
 export type StrokeKind = 'line' | 'ribbon';
 
@@ -316,7 +316,7 @@ function forInnerPoints(s: AirStroke, fn: (x: number, y: number, z: number) => b
 
 /** True when the stroke reaches into the clay. */
 export function touchesClay(clay: Clay, s: AirStroke): boolean {
-  return forInnerPoints(s, (x, y, z) => y > 0 && densityAt(clay, x, y, z) > ISO);
+  return forInnerPoints(s, (x, y, z) => y > 0 && fieldAt(clay, x, y, z) > ISO);
 }
 
 export type StrokeProblem = 'thin' | 'floating' | 'chain';
@@ -385,7 +385,7 @@ function nearestTarget(source: Clay, printing: AirStroke[], x: number, y: number
     let lo = 0, hi = 1;
     for (let it = 0; it < 24; it++) {
       const m = (lo + hi) / 2;
-      if (densityAt(clay, x + (bx - x) * m, y + (by - y) * m, z + (bz - z) * m) > ISO) hi = m; else lo = m;
+      if (fieldAt(clay, x + (bx - x) * m, y + (by - y) * m, z + (bz - z) * m) > ISO) hi = m; else lo = m;
     }
     const len = Math.sqrt(bd) || 1, ux = (bx - x) / len, uy = (by - y) / len, uz = (bz - z) / len;
     const sx = x + (bx - x) * hi, sy = y + (by - y) * hi, sz = z + (bz - z) * hi;

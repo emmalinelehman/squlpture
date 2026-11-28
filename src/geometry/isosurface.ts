@@ -6,7 +6,7 @@
 // wound by construction, with no repair step. Vertices are shared through a map keyed by the
 // grid edge they sit on.
 
-import { BRICK, ISO, SOLID_BRICK, denseView, type Clay } from './clay';
+import { AIR, BRICK, ISO, SOLID_BRICK, denseView, type Clay } from './clay';
 import type { Mesh } from './mesh';
 
 /** Cell corners as (di, dj, dk) = (c & 1, c >> 1 & 1, c >> 2). Corner 0 and corner 7 are the
@@ -58,7 +58,7 @@ export type SurfaceMesh = {
   /** three vertex indices per triangle, counter-clockwise seen from outside */
   indices: Uint32Array;
   /** unit normals per vertex (smooth shading); only when asked for. They come from the
-   *  gradient of the density smoothed over its neighbors, not from the triangles, so the
+   *  gradient of the field smoothed over its neighbors, not from the triangles, so the
    *  surface shades as one smooth skin and neighboring blocks meet without a seam. */
   normals?: Float32Array;
 };
@@ -154,7 +154,7 @@ export function meshClay(clay: Clay, box?: CellBox, wantNormals = false, step = 
       }
     } else {
       // on the edge of the grid (always air): read with care
-      const at = (a: number, b: number, c2: number) => (a < 0 || b < 0 || c2 < 0 || a >= nx || b >= ny || c2 >= nz ? 0 : D[a + sy * b + sz * c2]);
+      const at = (a: number, b: number, c2: number) => (a < 0 || b < 0 || c2 < 0 || a >= nx || b >= ny || c2 >= nz ? AIR : D[a + sy * b + sz * c2]);
       for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) {
         const w = (2 - Math.abs(p)) * (2 - Math.abs(q));
         gx += w * (at(i - 1, j + p, k + q) - at(i + 1, j + p, k + q));

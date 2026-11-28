@@ -6,8 +6,9 @@ import {
   type ChunkMesh, type Clay, type ClayContact,
 } from '../src/geometry';
 
-const params = { strength: 20, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0.6, smooth: 1.5 };
-const lump = presetClay('lump', PRINTERS.filament.minOpeningMm);
+const params = { strength: 20, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 1 };
+const lump = presetClay('lump', PRINTERS.filament.minOpeningMm, 1); // fine detail, the heavier case
+const coarse = presetClay('lump', PRINTERS.filament.minOpeningMm, 2);
 
 /** The app's side: its own copy of the clay and the display blocks, fed only by results that
  *  went through a structured clone, as they do between threads. */
@@ -90,7 +91,7 @@ describe('sculpt engine', () => {
   it.each([1, 2, 3])('random session #%i: the blocks on screen are always exactly the surface of the clay, which stays closed', seed => {
     let x = seed * 7919;
     const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-    const m = new Mirror(new ClayEngine(), lump);
+    const m = new Mirror(new ClayEngine(), coarse);
     const kinds: ClayContact['kind'][] = ['push', 'push', 'scoop', 'grab', 'palm'];
     let f = 0;
     for (let stroke = 0; stroke < 6; stroke++) {

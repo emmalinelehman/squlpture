@@ -10,6 +10,9 @@ export type SettingsPanelHost = {
   /** 1x, 30 fps, hand tracking on the CPU */
   readonly safeGraphics: boolean;
   setSafeGraphics(on: boolean): void;
+  /** 1 mm cells instead of 2 mm */
+  readonly fineDetail: boolean;
+  setFineDetail(on: boolean): void;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -20,6 +23,7 @@ export class SettingsPanel {
   private readonly motion = $<HTMLInputElement>('motionToggle');
   private readonly fullGfx = $<HTMLInputElement>('fullGfxToggle');
   private readonly safeGfx = $<HTMLInputElement>('safeGfxToggle');
+  private readonly fine = $<HTMLInputElement>('fineToggle');
   /** called when this panel opens, so the app can close the others */
   onOpen: () => void = () => {};
 
@@ -27,6 +31,7 @@ export class SettingsPanel {
     this.motion.addEventListener('change', () => host.setReducedMotion(this.motion.checked));
     this.fullGfx.addEventListener('change', () => { host.setFullGraphics(this.fullGfx.checked); this.sync(); });
     this.safeGfx.addEventListener('change', () => { host.setSafeGraphics(this.safeGfx.checked); this.sync(); });
+    this.fine.addEventListener('change', () => { host.setFineDetail(this.fine.checked); this.sync(); });
     this.openBtn.addEventListener('click', () => this.toggle());
     $('settingsClose').addEventListener('click', () => this.toggle(false));
     addEventListener('keydown', e => {
@@ -56,6 +61,7 @@ export class SettingsPanel {
     this.motion.checked = this.host.reducedMotion;
     this.fullGfx.checked = this.host.fullGraphics;
     this.safeGfx.checked = this.host.safeGraphics;
+    this.fine.checked = this.host.fineDetail;
     this.fullGfx.disabled = this.host.safeGraphics; // safe graphics wins
   }
 }

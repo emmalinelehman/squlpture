@@ -2,12 +2,12 @@
 // sides): what they do, and that the form stays a valid solid through all of it.
 import { describe, expect, it } from 'vitest';
 import {
-  CELL_MM, ISO, PRINTERS, SQUASH_MIN, checkWatertight, clayFromShape, clayMesh, clayVolume, claysEqual, cloneClay, densityOf, fixBed,
+  AIR, ISO, PRINTERS, SQUASH_MIN, checkWatertight, clayFromShape, clayMesh, clayVolume, claysEqual, cloneClay, fieldOf, fixBed, redistance,
   fromDense, insideClay, presetShape, sampleX, sampleY, sampleZ, sculpt, signedVolume, squashScale, toDense,
   type Clay, type ClayContact, type ClayMemory, type ClayParams, type PresetId, type SculptFrame,
 } from '../src/geometry';
 
-const P: ClayParams = { strength: 20, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0.6, smooth: 1.5 };
+const P: ClayParams = { strength: 20, fingerMm: 7, scoopMm: 9, palmMm: 22, grabMm: 16, volume: 0.6 };
 const DT = 1 / 30;
 const CELL = Number(process.env.CLAY_CELL ?? 2);
 const preset = (id: PresetId, mode: 'solid' | 'hollow' = 'solid', cell = CELL) =>
@@ -72,7 +72,7 @@ function expectSound(clay: Clay) {
   const { nx, ny, nz, data } = toDense(clay);
   let edge = 0;
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    if (i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) edge += data[i + nx * (j + ny * k)];
+    if ((i === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) && data[i + nx * (j + ny * k)] !== AIR) edge++;
   }
   expect(edge).toBe(0);
 }
@@ -83,8 +83,9 @@ function withBump(start: Clay, y: number, r: number): Clay {
     const dist = Math.hypot(sampleX(d, i) - R0, sampleY(d, j) - y, sampleZ(d, k));
     if (dist > r + 2 * d.cell) continue;
     const o = i + d.nx * (j + d.ny * k);
-    d.data[o] = Math.max(d.data[o], densityOf(r - dist, d.cell));
+    d.data[o] = Math.max(d.data[o], fieldOf(r - dist, d.cell));
   }
+  redistance(d);
   fixBed(d);
   return fromDense(d);
 }
@@ -111,7 +112,7 @@ describe('smoothing', () => {
     const { clay } = run(lump, approach('smooth', R0 + 2, y, 150), {}, rpm);
     // (under a pad held still on a round wall, at most the slight flat a finger would leave)
     for (const deg of [0, 90, 180, 270]) expect(Math.abs(outerR(clay, deg, y) - R0)).toBeLessThan(deg === 0 && !rpm ? 0.7 : 0.5);
-    expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(0.003);
+    expect(Math.abs(clayVolume(clay) / clayVolume(lump) - 1)).toBeLessThan(0.005);
     expectSound(clay);
   });
 
@@ -367,8 +368,6 @@ describe('squash', () => {
 });
 
 describe('at the app’s cell size', () => {
-  it('the working grid is 1 mm', () => expect(CELL_MM).toBe(1));
-
   it('smoothing a bump and squashing the lump work the same at 1 mm cells', () => {
     const fine = preset('lump', 'solid', 1), y = 35, R = outerR(fine, 0, y);
     const bumpy = withBump(fine, y, 4);

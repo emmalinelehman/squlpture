@@ -7,6 +7,7 @@ export * from './presets';
 export * from './export';
 export * from './checks';
 export * from './clay';
+export * from './redistance';
 export * from './isosurface';
 export * from './clayChunks';
 export * from './clayTools';

@@ -5,7 +5,7 @@
 export type TuningKey =
   | 'filterMinCutoff' | 'filterBeta' | 'detectWidth' | 'trackConfidence'
   | 'spinRpm' | 'turnRate' | 'turnGain' | 'turnHand'
-  | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume' | 'smooth'
+  | 'strength' | 'fingerMm' | 'scoopMm' | 'palmMm' | 'grabMm' | 'volume'
   | 'flatMm' | 'flatSmooth' | 'flatAngleDeg' | 'squashSpeed' | 'squashVolume'
   | 'drawSmoothMm' | 'ribbonWidthMm' | 'penPoint';
 
@@ -46,17 +46,15 @@ export const TUNING_DEFS: TuningDef[] = [
   { key: 'strength', group: 'Shaping', label: 'Strength', min: 1, max: 40, step: 0.5, def: 20, unit: '/s',
     help: 'How fast the clay gives way to a touch. At 20 it keeps up with a hand pressing in, and a finger on the spinning wheel cuts most of its depth in one pass. Lower = stiffer clay.' },
   { key: 'fingerMm', group: 'Shaping', label: 'Finger size', min: 3, max: 16, step: 0.5, def: 7, unit: 'mm',
-    help: 'Radius of the dent a fingertip makes. The clay moves only where the tip reaches; bigger = wider, softer dents.' },
+    help: 'Size of a fingertip. The clay it pushes moves over about this distance around it; bigger = wider, softer dents.' },
   { key: 'scoopMm', group: 'Shaping', label: 'Scoop size', min: 3, max: 20, step: 0.5, def: 9, unit: 'mm',
     help: 'Radius of a curled finger, which digs clay out.' },
   { key: 'palmMm', group: 'Shaping', label: 'Palm size', min: 10, max: 40, step: 1, def: 22, unit: 'mm',
-    help: 'Radius of the open palm, a big soft push that flattens and smooths.' },
+    help: 'Radius of the open palm, a big soft push.' },
   { key: 'grabMm', group: 'Shaping', label: 'Pinch size', min: 6, max: 40, step: 1, def: 16, unit: 'mm',
     help: 'How much clay a pinch carries with it. It also grabs from this far away.' },
-  { key: 'volume', group: 'Shaping', label: 'Keep volume', min: 0, max: 1, step: 0.05, def: 0.6,
-    help: 'With the wheel stopped: how much of the clay a push displaces bulges up around the dent. Spinning, all of it rises and the form gets taller. 0 = it just disappears.' },
-  { key: 'smooth', group: 'Shaping', label: 'Auto smooth', min: 0, max: 8, step: 0.25, def: 1.5, unit: '/s',
-    help: 'Smoothing where a finger pushes, so tracking noise never leaves the clay rough.' },
+  { key: 'volume', group: 'Shaping', label: 'Keep volume', min: 0, max: 1, step: 0.05, def: 1,
+    help: 'How much the clay keeps its volume when a finger or a pinch moves it. At 1 what is pushed in comes out around the dent, like clay; at 0 it compresses like foam.' },
   { key: 'flatAngleDeg', group: 'Shaping', label: 'Flat finger angle', min: 10, max: 60, step: 5, def: 30, unit: '°',
     help: 'A finger within this angle of the surface lies flat on it: its pad smooths instead of its tip pushing. Higher = smooths more readily. Hold F to smooth with any contact.' },
   { key: 'flatMm', group: 'Shaping', label: 'Pad size', min: 4, max: 20, step: 0.5, def: 9, unit: 'mm',
@@ -80,10 +78,12 @@ export type Tuning = Record<TuningKey, number>;
 
 /** Bumped when a value's meaning or default changes: saved values of the keys changed after
  *  the version they were saved with are dropped, so the new default applies. */
-export const TUNING_VERSION = 2;
+export const TUNING_VERSION = 3;
 const CHANGED_IN: Record<number, TuningKey[]> = {
   // 2026-11-25: strength 3 -> 20, the clay now keeps up with a hand (sculpting feel)
   2: ['strength'],
+  // 2026-11-27: clay is moved with volume-keeping brushes; Keep volume now means their Poisson ratio, default 1
+  3: ['volume'],
 };
 
 const DEFS = Object.fromEntries(TUNING_DEFS.map(d => [d.key, d])) as Record<TuningKey, TuningDef>;

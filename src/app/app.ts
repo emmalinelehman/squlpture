@@ -4,7 +4,7 @@ import * as THREE from 'three';
 
 import {
   DEFAULT_PRESET, DEFAULT_PRINTER, PRESETS, PRINTERS, axisToClay, buildStroke, checkStrokes, clayBounds, clayNear, claysEqual, cloneClay, exportFileName,
-  presetClay, previewStatus, snapStroke, solidBox,
+  FINE_CELL_MM, CELL_MM, packClay, presetClay, previewStatus, setWorkingCell, snapStroke, solidBox, unpackClay,
   type AirStroke, type Clay, type ClayContact, type ContactState, type PresetId, type PrinterId, type PrinterProfile,
   type StrokeKind, type StrokeStatus, type ToolKind,
 } from '../geometry';
@@ -127,6 +127,8 @@ export class App {
   /** full graphics (transmission, up to 1.5x) even while the camera and hand tracking run.
    *  Off by default: on an Intel Iris Plus Mac the two together could reset the GPU. */
   fullGraphics = readJson('squlpture.fullGraphics') === true;
+  /** the clay in 1 mm cells instead of 2 mm (Settings; ?cell=1 or ?cell=2 for one visit) */
+  fineDetail = readFineDetail();
   /** live-tunable feel values (Shift+T) */
   tuning: Tuning = validTuning(readJson(TUNING_KEY));
   private readonly tuningPanel: TuningPanel;
@@ -204,6 +206,7 @@ export class App {
         video: v.videoWidth ? `${v.videoWidth}x${v.videoHeight}` : '–',
       };
     });
+    setWorkingCell(this.fineDetail ? FINE_CELL_MM : CELL_MM); // before any clay is made or opened
     // pick up where the last session left off (SPEC.md 7), else the starting lump
     const saved = readAutosave();
     if (saved) {
@@ -484,6 +487,21 @@ export class App {
     this.governor = newGovernor(on);
     this.updateGraphics();
     this.sculptor.remesh(this.display); // safe graphics draws a lighter mesh
+  }
+
+  /** Fine detail on or off (Settings): the clay in 1 mm cells or 2 mm. The form is brought to
+   *  the new cells (going coarser loses detail finer than them). Undoable; remembered per browser. */
+  setFineDetail(on: boolean): void {
+    if (on === this.fineDetail) return;
+    this.fineDetail = on;
+    try { localStorage.setItem(FINE_KEY, JSON.stringify(on)); } catch { /* not remembered */ }
+    setWorkingCell(on ? FINE_CELL_MM : CELL_MM);
+    const clay = unpackClay(packClay(this.clay));
+    if (!clay) return;
+    this.endDrag();
+    this.history.record(this.model());
+    this.setModel({ clay, strokes: this.strokes });
+    this.flash(on ? 'Fine detail: 1 mm cells.' : 'Normal detail: 2 mm cells.');
   }
 
   /** Full graphics while the camera runs (Look panel). Remembered per browser. */
@@ -1011,7 +1029,7 @@ export class App {
       const sent = this.sculptor.frame({
         contacts, dt: this.pendingDt, nowMs: now, angle: this.spin.angle, prevAngle: this.prevAngle, ...this.display,
         params: {
-          strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume, smooth: t.smooth,
+          strength: t.strength, fingerMm: t.fingerMm, scoopMm: t.scoopMm, palmMm: t.palmMm, grabMm: t.grabMm, volume: t.volume,
           flatMm: t.flatMm, flatSmooth: t.flatSmooth, flatAngleDeg: t.flatAngleDeg, squashSpeed: t.squashSpeed, squashVolume: t.squashVolume,
         },
       });
@@ -1103,6 +1121,13 @@ export class App {
 const AUTOSAVE_KEY = 'squlpture.autosave';
 /** set by main.ts when the graphics card resets; cleared only from Settings */
 export const SAFE_KEY = 'squlpture.safeGraphics';
+
+const FINE_KEY = 'squlpture.fineDetail';
+function readFineDetail(): boolean {
+  const q = new URLSearchParams(location.search).get('cell');
+  if (q === '1' || q === '2') return q === '1';
+  return readJson(FINE_KEY) === true;
+}
 
 function readSafeGraphics(): boolean {
   try { return localStorage.getItem(SAFE_KEY) === '1' || sessionStorage.getItem(SAFE_KEY) === '1'; } catch { return false; }

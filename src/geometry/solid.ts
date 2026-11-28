@@ -2,8 +2,8 @@
 // Pure TS, no Three.js. Always rebuilt from the clay and the stroke data, never from the
 // display mesh.
 //
-// How: both are signed distance fields (mm, positive inside). The clay's comes from its
-// density grid (a linear ramp one cell wide on each side of the surface, read trilinearly),
+// How: both are signed distance fields (mm, positive inside). The clay's is its own grid
+// (clamped to a band of three cells each side of the surface, read trilinearly),
 // a stroke's is exact (airStroke.ts). Their union is the larger of the two, cut flat at the
 // bed (y = 0). That field is sampled on a fine lattice and meshed with marching tetrahedra,
 // the same split as isosurface.ts, so every edge is shared by exactly two triangles: closed
@@ -16,7 +16,7 @@
 // position, never on its block, so neighboring blocks always agree.
 
 import { strokeBounds, StrokeField, type AirStroke } from './airStroke';
-import { ISO, clayBounds, denseView, densityAt, gridI, gridJ, gridK, type Clay } from './clay';
+import { ISO, UNIT, clayBounds, denseView, fieldAt, gridI, gridJ, gridK, type Clay } from './clay';
 import type { Mesh } from './mesh';
 
 /** Corner layout and the six tetrahedra per cell, as in isosurface.ts. */
@@ -54,7 +54,7 @@ export function solidMesh(source: Clay, strokes: AirStroke[], cellMm = solidCell
   const valueAt = (gi: number, gj: number, gk: number): number => {
     if (gi <= 0 || gj <= 0 || gk <= 0 || gi >= NX - 1 || gj >= NY - 1 || gk >= NZ - 1) return -1; // the outer layer is air
     const x = x0 + gi * h, y = y0 + gj * h, z = z0 + gk * h;
-    let f = ((densityAt(clay, x, y, z) - ISO) / ISO) * cc;
+    let f = ((fieldAt(clay, x, y, z) - ISO) / UNIT) * cc;
     if (!field.empty) {
       const d = field.sdf(x, y, z);
       if (-d > f) f = -d;
